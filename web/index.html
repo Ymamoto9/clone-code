@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clone Code</title>
+<link rel="stylesheet" href="/vendor/github-dark.min.css">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/gen.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand">
+      <div class="logo">✳</div>
+      <div class="brand-name">Clone Code</div>
+    </div>
+    <button id="btn-new" class="side-action">＋ Новый диалог <kbd>Ctrl+N</kbd></button>
+    <div class="side-search">
+      <input id="session-search" placeholder="Поиск по всем диалогам…" spellcheck="false">
+    </div>
+    <div id="sessions"></div>
+    <div class="sidebar-section" id="todos-head">Задачи</div>
+    <div id="todos" class="hidden"></div>
+    <div class="sidebar-section sect-row arch-row"><button id="btn-archive" class="sect-btn" title="Показать архив (по всем проектам)">🗄 архив</button></div>
+    <div class="sidebar-footer">
+      <div class="foot-row"><span id="model-pill" class="pill" title="Локальная модель">…</span></div>
+      <div class="foot-row"><span id="status-dot" class="ready">● готов</span></div>
+    </div>
+  </aside>
+  <main id="main">
+    <header id="chat-header">
+      <div class="crumbs">
+        <span class="crumb-app">Clone Code</span>
+        <span class="crumb-sep">/</span>
+        <span id="crumb-session" class="crumb-session">новый диалог</span>
+      </div>
+      <div id="mode-switch" title="Режим работы: агент решает задачи, генерация рисует картинки и видео">
+        <button data-mode="agent" class="on" title="Агент: думает, поднимает языковые модели, решает задачи (как раньше)">🤖 Агент</button>
+        <button data-mode="gen" title="Генерация: картинки, правка фото, коллаж и видео через ComfyUI — без больших моделей">🎨 Генерация</button>
+      </div>
+      <div class="header-actions">
+        <button id="btn-compact" class="ghost-btn" title="Сжать контекст диалога в сводку">⤺ сжать контекст</button>
+      </div>
+    </header>
+    <div id="chat"></div>
+    <div id="composer-wrap">
+      <div id="ask-box" class="hidden"></div>
+      <div id="composer">
+        <textarea id="input" rows="2" placeholder="Опиши задачу…  (/help — команды, Shift+Enter — новая строка)" spellcheck="false"></textarea>
+        <div class="composer-toolbar">
+          <button id="btn-attach" class="round ghost" title="Прикрепить файл">＋</button>
+          <input type="file" id="file-input" class="hidden">
+          <span id="attach-name" class="attach-name"></span>
+          <span id="slash-hint" class="dim"></span>
+          <span class="spacer"></span>
+          <span id="ctx-meter" class="ctx-meter" title="Занято контекста модели (клик — подробнее)">
+            <span class="ctx-bar"><span class="ctx-fill"></span></span>
+            <span id="ctx-label">—</span>
+          </span>
+          <span id="autonomy-picker">
+            <span id="autonomy-tag" class="pill model" title="Автономность — клик: сменить режим">…</span>
+            <div id="autonomy-menu" class="hidden">
+              <div class="am-head">Автономность</div>
+              <div id="autonomy-list"></div>
+            </div>
+          </span>
+          <span id="model-picker">
+            <span id="model-tag" class="pill model" title="Клик — сменить модель">…</span>
+            <div id="model-menu" class="hidden">
+              <div class="mm-search"><input id="model-search" placeholder="Поиск моделей…" spellcheck="false"></div>
+              <div id="model-list"></div>
+              <div class="mm-foot">
+                <button id="mm-add">＋ Добавить свою модель…</button>
+                <button id="mm-manage">✎ Изменить модели…</button>
+              </div>
+            </div>
+          </span>
+          <button id="btn-mic" class="round ghost mic" title="Голосовой ввод (русский) — клик: начать/остановить запись">🎤</button>
+          <button id="btn-stop" class="round stop hidden" title="Остановить (Esc)">■</button>
+          <button id="btn-send" class="round send" title="Отправить">➤</button>
+        </div>
+      </div>
+      <div class="composer-hint">Локальная модель, без цензуры. Первая задача после запуска может занять несколько минут (прогрузка модели).</div>
+    </div>
+    <div id="gen-view">
+      <div class="gen-top">
+        <div id="gen-tabs"></div>
+        <div id="gen-comfy-wrap"><span id="gen-comfy" class="pill">… ComfyUI</span></div>
+      </div>
+      <div class="gen-body" id="gen-body">
+        <aside id="gen-tutor" class="hidden"></aside>
+        <section id="gen-form"></section>
+        <section id="gen-result"></section>
+      </div>
+      <div class="gen-gallery">
+        <div class="gg-head"><span>🖼 Мои работы</span><span class="spacer"></span><button id="gen-open-dir" class="sect-btn" title="Открыть папку с готовыми файлами">📁 открыть папку</button></div>
+        <div id="gen-gallery-list"></div>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="modal-overlay" class="modal-overlay hidden">
+  <div class="modal pm-box">
+    <div class="modal-title">Новый проект</div>
+    <label class="fld">Имя проекта (латиницей)
+      <input id="np-name" placeholder="напр. stomatologia" spellcheck="false">
+    </label>
+    <label class="fld">Папка с кодом
+      <div class="fs-bar">
+        <input id="np-path" placeholder="выбери папку в проводнике…" spellcheck="false">
+        <button id="np-pick" class="mini-btn">📁 Выбрать папку…</button>
+      </div>
+    </label>
+    <div class="np-note">Откроется системный проводник — выбери папку или создай новую прямо в нём (кнопка «Новая папка»).</div>
+    <div class="modal-foot">
+      <span id="np-sel" class="fs-sel"></span>
+      <span class="spacer"></span>
+      <button id="np-cancel" class="ghost-btn">Отмена</button>
+      <button id="np-ok" class="side-action">Создать проект</button>
+    </div>
+  </div>
+</div>
+<div id="steer-modal" class="modal-overlay hidden">
+  <div class="modal pm-box">
+    <div class="modal-title">Агент работает — как отправить?</div>
+    <div id="steer-text" class="steer-preview"></div>
+    <div class="modal-foot">
+      <button id="steer-cancel" class="ghost-btn">Отмена</button>
+      <span class="spacer"></span>
+      <button id="steer-queue" class="ghost-btn">🕐 После завершения</button>
+      <button id="steer-now" class="side-action">⚡ Вмешаться сейчас</button>
+    </div>
+    <div class="steer-note"><b>⚡ Вмешаться сейчас</b> — перебьёт текущий ход модели, сообщение сразу попадёт в задачу и скорректирует план (запущенный инструмент доделается). <b>🕐 После завершения</b> — встанет в очередь и выполнится следом.</div>
+  </div>
+</div>
+<div id="prompt-modal" class="modal-overlay hidden">
+  <div class="modal pm-box">
+    <div class="modal-title" id="pm-title">Переименовать</div>
+    <input id="pm-input" class="pm-input" spellcheck="false">
+    <div class="modal-foot">
+      <span class="spacer"></span>
+      <button id="pm-cancel" class="ghost-btn">Отмена</button>
+      <button id="pm-ok" class="side-action">ОК</button>
+    </div>
+  </div>
+</div>
+<div id="ctx-menu" class="ctx-menu hidden"></div>
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/highlight.min.js"></script>
+<script src="/app.js"></script>
+<script src="/gen.js"></script>
+</body>
+</html>

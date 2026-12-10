@@ -1,0 +1,5 @@
+' Шаблон: Clone Code Telegram — скрытый автозапуск при входе в Windows.
+' Готовый файл с вашими путями создаёт команда  python klod.py autostart  (или установщик):
+' он кладёт CloneCode Telegram.vbs в папку Автозагрузки текущего пользователя.
+Set sh = CreateObject("WScript.Shell")
+sh.Run """__PYTHONW__""" """__KLOD_PY__""" telegram", 0, False

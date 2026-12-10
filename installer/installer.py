@@ -1,0 +1,1283 @@
+# -*- coding: utf-8 -*-
+"""Установщик Clone Code: мастер (Tkinter) и консольные режимы.
+
+    CloneCode-Setup.exe                         мастер (двойной клик)
+    CloneCode-Setup.exe --selftest  [--net]     проверить железо и планы, JSON в --log (или на консоль)
+    CloneCode-Setup.exe --plan tier=standard features=agent,image engines=animagine
+                                                показать, что будет скачано
+    CloneCode-Setup.exe --unattended --tier standard --features agent,vision,image
+        --engines animagine,ideogram --install-dir D:\\CloneCode --models-dir D:\\CloneCode\\models
+        [--data-dir ...] [--comfy-dir ...] [--hf-token ...] [--tg-token ...] [--log файл]
+                                                поставить без вопросов
+
+Только стандартная библиотека: файл собирается в один exe через installer/build_installer.py.
+"""
+import ctypes
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _setup_paths():
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        sys.path.insert(0, os.path.join(base, "payload"))     # klod.hardware из payload
+        sys.path.insert(0, base)
+    else:
+        sys.path.insert(0, HERE)
+        sys.path.insert(0, os.path.dirname(HERE))
+
+
+_setup_paths()
+
+import catalog  # noqa: E402
+import core  # noqa: E402
+import tasks  # noqa: E402
+from install import Installer  # noqa: E402
+from klod import hardware as hwmod  # noqa: E402
+
+APP_VERSION = catalog.APP_VERSION
+DEFAULT_LOG = os.path.join(os.environ.get("TEMP") or os.path.expanduser("~"), "clone-code-setup.log")
+
+
+# ====================================================================== вывод (консоль/файл)
+
+class Out:
+    """print, который не падает без консоли (собранный exe — windowed): пишет в лог-файл."""
+
+    def __init__(self, path=None):
+        self.f = None
+        self.path = path
+        if path:
+            os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+            self.f = open(path, "w", encoding="utf-8", buffering=1)
+        if sys.stdout is None and os.name == "nt":
+            try:
+                if ctypes.windll.kernel32.AttachConsole(-1):        # консоль, из которой нас запустили
+                    sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+                    sys.stderr = sys.stdout
+            except Exception:
+                pass
+
+    def print(self, *parts):
+        line = " ".join(str(p) for p in parts)
+        try:
+            if sys.stdout is not None:
+                sys.stdout.write(line + "\n")
+                sys.stdout.flush()
+        except Exception:
+            pass
+        if self.f:
+            self.f.write(line + "\n")
+
+    def close(self):
+        if self.f:
+            self.f.close()
+
+
+def message_box(text, title="Clone Code", kind=0):
+    if os.name == "nt":
+        try:
+            ctypes.windll.user32.MessageBoxW(None, text, title, kind | 0x40000)
+        except Exception:
+            pass
+
+
+def parse_args(argv):
+    """--key=value | --key value | --flag (флаги без значения: selftest, plan, unattended, net)."""
+    flags = {"selftest", "plan", "unattended", "net", "help", "autostart"}
+    a = {}
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok.startswith("--"):
+            key, sep, val = tok[2:].partition("=")
+            if sep:
+                a[key] = val
+            elif key in flags:
+                a[key] = True
+            elif i + 1 < len(argv) and not argv[i + 1].startswith("--") and "=" not in argv[i + 1].split("\\")[0].split("/")[0]:
+                a[key] = argv[i + 1]
+                i += 1
+            else:
+                a[key] = True
+        i += 1
+    return a
+
+
+# ====================================================================== консольные режимы
+
+def opts_from_args(a, hw):
+    paths = core.default_paths(hw)
+    ex = _existing_config(a.get("install-dir") or paths["install_dir"])
+    if ex:
+        paths["install_dir"] = os.path.normpath(a.get("install-dir") or paths["install_dir"])
+        paths["models_dir"] = os.path.dirname(os.path.dirname(ex.get("llama_server") or "")) or paths["models_dir"]
+        paths["data_dir"] = ex.get("workdir") or paths["data_dir"]
+    return {
+        "tier": a.get("tier") or hw.get("tier_recommended") or "lite",
+        "features": set((a.get("features") or "agent,vision,image,voice").split(",")),
+        "engines": set((a.get("engines") or "animagine,ideogram").split(",")),
+        "install_dir": a.get("install-dir") or paths["install_dir"],
+        "models_dir": a.get("models-dir") or paths["models_dir"],
+        "data_dir": a.get("data-dir") or paths["data_dir"],
+        "comfy_dir": a.get("comfy-dir") or "",
+        "hf_token": a.get("hf-token") or os.environ.get("HF_TOKEN") or "",
+        "tg_token": a.get("tg-token") or "",
+    }
+
+
+def _existing_config(install_dir):
+    p = os.path.join(install_dir, "config.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def describe_plan(plan, out):
+    tier = plan["tier"]
+    out.print("Сэтап: %s %s — %s" % (tier["icon"], tier["name"], tier["summary"]))
+    out.print("Функции: %s%s" % (", ".join(sorted(plan["features"])),
+                               (" (модели картинок: %s)" % ", ".join(sorted(plan["engines"]))) if plan["engines"] else ""))
+    out.print("llama.cpp: %s · ngl=%s · cpu_moe=%s · контекст %d" % (plan["llama_backend"], plan["ngl"], tier["cpu_moe"], tier["n_ctx"]))
+    out.print("Папки: установка %s · модели %s · данные %s" % (plan["install_dir"], plan["models_dir"], plan["data_dir"]))
+    if plan["comfy_existing"]:
+        out.print("ComfyUI: используется существующий %s" % plan["comfy_dir"])
+    for n in plan["notes"]:
+        out.print("  ! " + n)
+    out.print("Файлы:")
+    for iid in plan["order"]:
+        it = plan["items"][iid]
+        out.print("  %-52s %9s   -> %s" % (it["title"][:52], tasks.fmt_gb(it["size"]), it["final_path"]))
+    out.print("Итого скачать: %s · на диске (модели): ~%s · (программа+Python): ~%s ГБ · Python в %%APPDATA%%: ~%s ГБ" % (
+        tasks.fmt_gb(plan["download_gb"] * tasks.GB), tasks.fmt_gb(plan["disk_models_gb"] * tasks.GB),
+        "%.0f" % plan["disk_install_gb"], core.PY_HOME_GB))
+    bad = []
+    for key in ("install_dir", "models_dir", "data_dir"):
+        bad += ["%s: %s" % (key, m) for m in core.path_problems(key, plan[key], plan)]
+    for b in bad:
+        out.print("  ОШИБКА: " + b)
+    return not bad
+
+
+class CliUI:
+    def __init__(self, out):
+        self.out = out
+        self.t = 0.0
+        self.item_size = 0
+
+    def step(self, title, idx, total):
+        self.out.print("\n== [%d/%d] %s" % (idx, total, title))
+
+    def item(self, title, size):
+        self.item_size = size
+        self.out.print("-> %s (%s)" % (title, tasks.fmt_gb(size)))
+
+    def progress(self, done, total, speed, checking=False):
+        now = time.time()
+        if now - self.t >= 15 or (total and done >= total):
+            self.t = now
+            eta = (total - done) / speed if speed else 0
+            self.out.print("   %s / %s%s · %s · осталось %s" % (
+                tasks.fmt_gb(done), tasks.fmt_gb(total), " (проверяю)" if checking else "",
+                tasks.fmt_speed(speed) if not checking else "", tasks.fmt_eta(eta) if not checking else ""))
+
+    def log(self, level, text):
+        if level != "cmd":
+            self.out.print("   [%s] %s" % (level, text))
+
+
+def cmd_selftest(out, a):
+    hw = hwmod.detect()
+    out.print(json.dumps(hw, ensure_ascii=False, indent=1))
+    ok = True
+    for tier in hwmod.TIERS:
+        for feats in (("agent",), ("agent", "vision", "image", "video", "voice", "telegram")):
+            plan = core.build_plan({"tier": tier["id"], "features": set(feats), "engines": {"animagine", "ideogram", "qwen"},
+                                    "install_dir": os.path.join(os.path.expanduser("~"), "CloneCode"),
+                                    "models_dir": os.path.join(os.path.expanduser("~"), "CloneCode", "models"),
+                                    "data_dir": os.path.join(os.path.expanduser("~"), "CloneCode")}, hw)
+            gaps = hwmod.tier_gaps(tier, hw)
+            out.print("план %-8s %-52s файлов %2d скачать %8s %s" % (
+                tier["id"], "+".join(feats)[:52], len(plan["order"]), tasks.fmt_gb(plan["download_gb"] * tasks.GB),
+                ("гэпы: " + "; ".join(gaps)) if gaps else "ok"))
+    missing = [i for i, d in catalog.data()["items"].items() if not d.get("url")]
+    if missing:
+        ok = False
+        out.print("ОШИБКА: в catalog.json нет ссылок: %s" % missing)
+    if a.get("net"):
+        it = catalog.item("uv")
+        info = tasks.probe(it["url"])
+        out.print("сеть: HEAD %s -> %s, %s" % (it["url"], info["status"], tasks.fmt_gb(info["size"])))
+        ok = ok and info["status"] == 200
+    out.print("SELFTEST", "OK" if ok else "FAILED")
+    return 0 if ok else 1
+
+
+def cmd_plan(out, a):
+    hw = hwmod.detect()
+    opts = opts_from_args(a, hw)
+    if "features" in a:
+        opts["features"] = set(a["features"].split(","))
+    if "engines" in a:
+        opts["engines"] = set(a["engines"].split(","))
+    plan = core.build_plan(opts, hw)
+    return 0 if describe_plan(plan, out) else 1
+
+
+def cmd_unattended(out, a):
+    hw = hwmod.detect()
+    opts = opts_from_args(a, hw)
+    plan = core.build_plan(opts, hw)
+    if not describe_plan(plan, out):
+        out.print("ОШИБКА: исправьте пути (см. выше)")
+        return 2
+    o = Installer(plan, ui=CliUI(out), options={"shortcuts_desktop": str(a.get("shortcuts", "1")) != "0",
+                                             "shortcuts_startmenu": str(a.get("shortcuts", "1")) != "0",
+                                             "autostart": bool(a.get("autostart"))})
+    try:
+        res = o.run()
+    except tasks.Cancelled:
+        out.print("ОТМЕНЕНО")
+        return 3
+    except tasks.GatedError as e:
+        out.print("ОШИБКА: %s (страница: %s)" % (e, e.page))
+        return 4
+    except Exception as e:
+        out.print("ОШИБКА: %s: %s" % (type(e).__name__, e))
+        out.print(traceback.format_exc())
+        return 5
+    out.print("ГОТОВО: скачано %s, файлов %d (пропущено %d) за %s" % (
+        tasks.fmt_gb(res["downloaded_gb"] * tasks.GB), res["files_done"], res["skipped"], tasks.fmt_eta(res["seconds"])))
+    for w in res["warnings"]:
+        out.print("  ! " + w)
+    return 0
+
+
+# ====================================================================== мост поток -> GUI
+
+class UiBridge:
+    def __init__(self, q):
+        self.q = q
+        self._t = 0.0
+
+    def step(self, title, idx, total):
+        self.q.put(("step", title, idx, total))
+
+    def item(self, title, size):
+        self.q.put(("item", title, size))
+
+    def progress(self, done, total, speed, checking=False):
+        now = time.time()
+        if now - self._t >= 0.2 or (total and done >= total):
+            self._t = now
+            self.q.put(("progress", done, total, speed, checking))
+
+    def log(self, level, text):
+        self.q.put(("log", level, text))
+
+
+# ====================================================================== мастер
+
+COL = {"bg": "#121212", "panel": "#171717", "card": "#1c1c1c", "card_sel": "#26221f", "border": "#2e2e2e",
+       "border_sel": "#d97757", "text": "#e0e0e0", "muted": "#8a8a8a", "dim": "#6a6a6a", "accent": "#d97757",
+       "accent_dark": "#b85f44", "ok": "#4caf50", "warn": "#e6b800", "danger": "#e5484d", "input": "#0e0e0e"}
+FONT = ("Segoe UI", 10)
+FONT_B = ("Segoe UI", 10, "bold")
+FONT_H = ("Segoe UI", 17, "bold")
+FONT_H2 = ("Segoe UI", 12, "bold")
+FONT_MONO = ("Consolas", 9)
+
+
+class SetupApp:
+    def __init__(self, root, log_path=None):
+        self.root = root
+        self.q = queue.Queue()
+        self.hw = None
+        self.hw_err = None
+        self.plan = None
+        self.installer = None
+        self.installing = False
+        self.retry = False
+        self._footer_extra = []
+        self.finish = None
+        self.pages = []
+        self.idx = 0
+        self.paths_prefilled = False
+        self.launch_after = None
+        self.log_path = log_path
+        self._icons = {}
+        self._build_style()
+        self._build_vars()
+        self._build()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.after(100, self._poll)
+        threading.Thread(target=self._detect, daemon=True, name="hw-detect").start()
+
+    # ---------------------------------------------------------- стиль и переменные
+    def _build_style(self):
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+
+    def _build_vars(self):
+        import tkinter as tk
+        v = self.root._vars = {}
+        v["tier"] = tk.StringVar(value="")
+        v["hf_token"] = tk.StringVar()
+        v["tg_token"] = tk.StringVar()
+        v["comfy_mode"] = tk.StringVar(value="download")
+        v["comfy_existing"] = tk.StringVar()
+        v["install_dir"] = tk.StringVar()
+        v["models_dir"] = tk.StringVar()
+        v["data_dir"] = tk.StringVar()
+        v["desk"] = tk.BooleanVar(value=True)
+        v["start"] = tk.BooleanVar(value=True)
+        v["autostart"] = tk.BooleanVar(value=False)
+        v["verify"] = tk.BooleanVar(value=False)
+        v["launch"] = tk.BooleanVar(value=True)
+        v["feature"] = {f["id"]: tk.BooleanVar(value=False) for f in core.FEATURES}
+        v["engine"] = {e["id"]: tk.BooleanVar(value=False) for e in catalog.ENGINE_META}
+        self.V = v
+
+    def _mk(self):
+        import tkinter as tk
+        from tkinter import ttk
+        return tk, ttk
+
+    # ---------------------------------------------------------- каркас окна
+    def _build(self):
+        tk, ttk = self._mk()
+        r = self.root
+        r.title("Установка Clone Code %s" % APP_VERSION)
+        r.configure(bg=COL["bg"])
+        r.minsize(900, 660)
+        w, h = 960, 720
+        xs = r.winfo_screenwidth() - w
+        ys = r.winfo_screenheight() - h
+        r.geometry("%dx%d+%d+%d" % (w, h, max(0, xs // 2), max(0, ys // 2)))
+        for name in ("icon.ico", "icon.png"):
+            p = self._res(name)
+            if os.path.isfile(p):
+                try:
+                    if name.endswith(".ico"):
+                        r.iconbitmap(p)
+                    else:
+                        img = tk.PhotoImage(file=p)
+                        self._icons["png32"] = img.subsample(16)
+                        r.iconphoto(True, self._icons["png32"])
+                except Exception:
+                    pass
+
+        style = ttk.Style(r)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("TProgressbar", troughcolor=COL["card"], background=COL["accent"], borderwidth=0, thickness=10)
+
+        top = tk.Frame(r, bg=COL["panel"], height=58)
+        top.pack(fill="x", side="top")
+        top.pack_propagate(False)
+        logo = tk.Label(top, text="✳", bg=COL["panel"], fg=COL["accent"], font=("Segoe UI", 22, "bold"))
+        logo.pack(side="left", padx=(22, 10))
+        tk.Label(top, text="Clone Code", bg=COL["panel"], fg=COL["text"], font=("Segoe UI", 14, "bold")).pack(side="left")
+        tk.Label(top, text="  установщик %s" % APP_VERSION, bg=COL["panel"], fg=COL["muted"], font=FONT).pack(side="left")
+        self.top_status = tk.Label(top, text="", bg=COL["panel"], fg=COL["muted"], font=FONT)
+        self.top_status.pack(side="right", padx=22)
+
+        self.body = tk.Frame(r, bg=COL["bg"])
+        self.body.pack(fill="both", expand=True)
+        self.body.grid_rowconfigure(0, weight=1)
+        self.body.grid_columnconfigure(0, weight=1)
+
+        bottom = tk.Frame(r, bg=COL["bg"], height=64)
+        bottom.pack(fill="x", side="bottom")
+        bottom.pack_propagate(False)
+        self.hint = tk.Label(bottom, text="", bg=COL["bg"], fg=COL["warn"], font=FONT, anchor="w", justify="left")
+        self.hint.pack(side="left", fill="x", expand=True, padx=(24, 12))
+        self.btn_back = self._button(bottom, "◀ Назад", command=lambda: self.go(self.idx - 1))
+        self.btn_back.pack(side="left", padx=4)
+        self.btn_next = self._button(bottom, "Далее ▶", command=self.on_next, primary=True, width=14)
+        self.btn_next.pack(side="left", padx=(4, 24))
+
+        self.p_welcome = self._page(self._pg_welcome)
+        self.p_hw = self._page(self._pg_hardware)
+        self.p_tier = self._page(self._pg_tier)
+        self.p_feat = self._page(self._pg_features)
+        self.p_paths = self._page(self._pg_paths)
+        self.p_inst = self._page(self._pg_install)
+        self.p_fin = self._page(self._pg_finish)
+        self.show(0)
+
+    def _res(self, rel):
+        from install import resource
+        return resource(rel)
+
+    def _page(self, builder):
+        tk, _ = self._mk()
+        f = tk.Frame(self.body, bg=COL["bg"])
+        f.grid(row=0, column=0, sticky="nsew")
+        ctl = {"frame": f}
+        builder(f, ctl)
+        self.pages.append(ctl)
+        return f
+
+    def _button(self, parent, text, command, primary=False, width=None):
+        tk, _ = self._mk()
+        bg = COL["accent"] if primary else COL["card"]
+        fg = "#ffffff" if primary else COL["text"]
+        return tk.Button(parent, text=text, command=command, bg=bg, fg=fg, activebackground=COL["accent_dark"] if primary else COL["border"],
+                         activeforeground=fg, relief="flat", bd=0, padx=16, pady=8, cursor="hand2", font=FONT_B if primary else FONT,
+                         width=width, highlightthickness=1, highlightbackground=COL["accent_dark"] if primary else COL["border"])
+
+    def _card(self, parent, **kw):
+        tk, _ = self._mk()
+        return tk.Frame(parent, bg=COL["card"], highlightbackground=kw.pop("hl", COL["border"]), highlightthickness=1, **kw)
+
+    def _label(self, parent, text="", fg=None, font=None, **kw):
+        import tkinter as tk
+        return tk.Label(parent, text=text, bg=kw.pop("bg", COL["bg"]), fg=fg or COL["text"], font=font or FONT, **kw)
+
+    def _wrap(self, w):
+        return max(200, w - 48)
+
+    # ---------------------------------------------------------- страницы
+    def _pg_welcome(self, f, ctl):
+        tk, _ = self._mk()
+        self._welcome = tk.Frame(f, bg=COL["bg"])
+        self._welcome.pack(fill="both", expand=True)
+        c = self._card(self._welcome)
+        c.pack(fill="both", expand=True, padx=48, pady=40)
+        inner = tk.Frame(c, bg=COL["card"])
+        inner.pack(fill="both", expand=True, padx=32, pady=28)
+        head = tk.Frame(inner, bg=COL["card"])
+        head.pack(fill="x")
+        self._welcome_logo = tk.Label(head, text="", bg=COL["card"])
+        self._welcome_logo.pack(side="left", padx=(0, 16))
+        plogo = self._res("icon.png")
+        if os.path.isfile(plogo):
+            try:
+                img = tk.PhotoImage(file=plogo).subsample(4)      # 512 -> 128 px
+                self._icons["png128"] = img
+                self._welcome_logo.configure(image=img)
+            except Exception:
+                pass
+        ht = tk.Frame(head, bg=COL["card"])
+        ht.pack(side="left", fill="x")
+        tk.Label(ht, text="Clone Code", bg=COL["card"], fg=COL["text"], font=FONT_H).pack(anchor="w")
+        tk.Label(ht, text="локальный ИИ-агент: код, файлы, картинки и видео — на вашем компьютере",
+                 bg=COL["card"], fg=COL["muted"], font=FONT).pack(anchor="w")
+        paras = [
+            "Всё работает локально: без облака, без подписок, без отправки ваших данных куда-либо. "
+            "Языковые модели — в версии «abliterated» (без цензуры); вы используете их на свою ответственность.",
+            "Установщик сам проверит процессор, память и видеокарту, предложит подходящий сэтап и спросит, "
+            "какие функции нужны. Скачиваются только модели для выбранного: если нужны только картинки — "
+            "не будет скачан ни один лишний гигабайт.",
+        ]
+        for p in paras:
+            tk.Label(inner, text=p, bg=COL["card"], fg=COL["text"], font=FONT, wraplength=self._wrap(700), justify="left").pack(anchor="w", pady=(12, 0))
+        facts = tk.Frame(inner, bg=COL["card"])
+        facts.pack(fill="x", pady=(18, 0))
+        for title, text in (("Агент", "код, файлы, память"), ("Картинки", "фото, аниме, правка"),
+                            ("Видео", "3 секунды по кадру"), ("Telegram", "агент в телефоне")):
+            b = tk.Frame(facts, bg=COL["bg"], padx=2)
+            b.pack(side="left", fill="x", expand=True, padx=(0, 10))
+            tk.Label(b, text=title, bg=COL["bg"], fg=COL["accent"], font=FONT_B, anchor="w").pack(fill="x", padx=12, pady=(8, 0))
+            tk.Label(b, text=text, bg=COL["bg"], fg=COL["muted"], font=FONT, anchor="w").pack(fill="x", padx=12, pady=(0, 8))
+        tk.Label(inner, text="Объём загрузки зависит от выбора: от 3 ГБ (лёгкий агент) до 100+ ГБ (всё вместе). "
+                             "Установку можно прервать и продолжить позже — докачается с места остановки.",
+                 bg=COL["card"], fg=COL["dim"], font=FONT, wraplength=self._wrap(700), justify="left").pack(anchor="w", pady=(18, 0))
+        ctl["next"] = "Начать ▶"
+
+    def _pg_hardware(self, f, ctl):
+        tk, _ = self._mk()
+        pad = tk.Frame(f, bg=COL["bg"])
+        pad.pack(fill="both", expand=True, padx=48, pady=(28, 20))
+        self._label(pad, "Проверка железа", font=FONT_H).pack(anchor="w")
+        self._label(pad, "Установщик подбирает сборки под вашу систему: от видеокарты зависит, какой движок будет считать модели.",
+                    COL["muted"]).pack(anchor="w", pady=(4, 14))
+        self.hw_box = tk.Frame(pad, bg=COL["bg"])
+        self.hw_box.pack(fill="both", expand=True)
+        self.hw_state = self._label(self.hw_box, "Проверяю…", COL["muted"])
+        self.hw_state.pack(anchor="w")
+        self.hw_table = self._card(self.hw_box)
+        self.reco = self._label(pad, "", COL["accent"], font=FONT_H2)
+        self.reco.pack(anchor="w", pady=(14, 0))
+        ctl["on_show"] = self._render_hw
+        ctl["footer_extra"] = ("Проверить заново", self._redetect)
+
+    def _render_hw(self):
+        tk, _ = self._mk()
+        if self.hw is None:
+            self.hw_state.configure(text="Проверяю железо…" if not self.hw_err else "Не получилось проверить: %s" % self.hw_err)
+            return
+        self.hw_state.configure(text="")
+        for w in self.hw_table.winfo_children():
+            w.destroy()
+        self.hw_table.pack(fill="x")
+        hw = self.hw
+        rows = hwmod.summary(hw)
+        if hw.get("disks"):
+            rows.append(("Диски", "  ·  ".join("%s %s ГБ свободно%s" % (d["drive"], ("%.0f" % d["free_gb"]), (" (" + d["media"] + ")") if d.get("media") else "")
+                                           for d in hw["disks"])))
+        for n, (k, v) in enumerate(rows):
+            self._label(self.hw_table, k, COL["muted"], anchor="w", bg=COL["card"]).grid(row=n, column=0, sticky="nw", padx=(18, 14), pady=6)
+            self._label(self.hw_table, v, COL["text"], anchor="w", bg=COL["card"], wraplength=640, justify="left").grid(row=n, column=1, sticky="w", padx=(0, 18), pady=6)
+        self.hw_table.grid_columnconfigure(1, weight=1)
+        t = hwmod.recommend_tier(hw)
+        self.reco.configure(text="Рекомендуемый сэтап: %s %s — %s" % (t["icon"], t["name"], t["summary"]))
+        if not self.V["tier"].get():
+            self.V["tier"].set(t["id"])
+
+    def _redetect(self):
+        if self.hw is None:
+            return
+        self.hw = None
+        self._render_hw()
+        threading.Thread(target=self._detect, daemon=True, name="hw-detect").start()
+
+    def _detect(self):
+        try:
+            self.hw = hwmod.detect()
+            self.hw_err = None
+        except Exception as e:
+            self.hw_err = str(e)
+            self.hw = None
+        self.q.put(("hw", None))
+
+    def _pg_tier(self, f, ctl):
+        tk, _ = self._mk()
+        pad = tk.Frame(f, bg=COL["bg"])
+        pad.pack(fill="both", expand=True, padx=48, pady=(28, 20))
+        self._label(pad, "Выберите сэтап", font=FONT_H).pack(anchor="w")
+        self._label(pad, "Сэтап — это то, какие языковые модели поставит агент. От железа зависит, что влезет в память; "
+                         "на слабой машине большой «мозг» просто не загрузится.", COL["muted"], wraplength=self._wrap(800), justify="left").pack(anchor="w", pady=(4, 14))
+        self.tier_row = tk.Frame(pad, bg=COL["bg"])
+        self.tier_row.pack(fill="both", expand=True)
+        ctl["on_show"] = self._render_tiers
+        ctl["can_next"] = self._tier_ok
+
+    def _render_tiers(self):
+        tk, _ = self._mk()
+        for w in self.tier_row.winfo_children():
+            w.destroy()
+        hw = self.hw or {}
+        rec = hw.get("tier_recommended")
+        n = len(hwmod.TIERS)
+        for i, t in enumerate(hwmod.TIERS):
+            gaps = hwmod.tier_gaps(t, hw)
+            sel = self.V["tier"].get() == t["id"]
+            c = tk.Frame(self.tier_row, bg=COL["card_sel"] if sel else COL["card"],
+                         highlightbackground=COL["border_sel"] if sel else COL["border"], highlightthickness=2 if sel else 1)
+            c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
+            self.tier_row.grid_columnconfigure(i, weight=1, uniform="tier")
+            tk.Radiobutton(c, variable=self.V["tier"], value=t["id"], command=self._render_tiers,
+                           bg=c["bg"], activebackground=c["bg"], selectcolor=c["bg"], fg=COL["text"], activeforeground=COL["text"],
+                           highlightthickness=0, text="   ", font=FONT).grid(row=0, column=0, sticky="nw", padx=(14, 0), pady=(14, 0))
+            tx = tk.Frame(c, bg=c["bg"])
+            tx.grid(row=0, column=1, sticky="nsew", padx=(0, 14), pady=(14, 0))
+            c.grid_columnconfigure(1, weight=1)
+            wl = 250
+            tk.Label(tx, text="%s %s" % (t["icon"], t["name"]), bg=c["bg"], fg=COL["text"], font=FONT_H2).pack(anchor="w")
+            tk.Label(tx, text=t["summary"], bg=c["bg"], fg=COL["accent"], font=FONT, wraplength=wl, justify="left").pack(anchor="w", pady=(4, 6))
+            req = "ОЗУ от %d ГБ" % t["ram_min"] + (" · VRAM от %d ГБ" % t["vram_min"] if t["vram_min"] else "") + " · " + t["download"]
+            tk.Label(tx, text=req, bg=c["bg"], fg=COL["muted"], font=FONT, wraplength=wl, justify="left").pack(anchor="w", pady=(0, 4))
+            if gaps:
+                badge, bcol = "✕ " + gaps[0], COL["danger"]
+            elif t["id"] == rec:
+                badge, bcol = "✓ подходит вашему железу — рекомендую", COL["ok"]
+            else:
+                badge, bcol = "✓ влезет в ваше железо", COL["ok"]
+            tk.Label(tx, text=badge, bg=c["bg"], fg=bcol, font=FONT, wraplength=wl, justify="left").pack(anchor="w", pady=(0, 8))
+            tk.Label(tx, text=t["desc"], bg=c["bg"], fg=COL["text"], font=FONT, wraplength=wl, justify="left").pack(anchor="w", pady=(0, 14))
+        self._tier_ok()
+
+    def _tier_ok(self):
+        t = hwmod.tier_by_id(self.V["tier"].get())
+        if not t:
+            return False, "выберите сэтап"
+        gaps = hwmod.tier_gaps(t, self.hw or {})
+        if gaps:
+            return False, "для сэтапа «%s» не хватает: %s" % (t["name"], "; ".join(gaps))
+        return True, ""
+
+    def _pg_features(self, f, ctl):
+        tk, _ = self._mk()
+        pad = tk.Frame(f, bg=COL["bg"])
+        pad.pack(fill="both", expand=True, padx=48, pady=(28, 12))
+        self._label(pad, "Что должно уметь?", font=FONT_H).pack(anchor="w")
+        self._label(pad, "Отметьте только нужное — скачаются модели лишь для выбранных функций. Всё остальное можно добавить позже, "
+                         "запустив установщик ещё раз.", COL["muted"], wraplength=self._wrap(800), justify="left").pack(anchor="w", pady=(4, 10))
+        # прокручиваемая область
+        wrap = tk.Frame(pad, bg=COL["bg"])
+        wrap.pack(fill="both", expand=True)
+        self.feat_canvas = tk.Canvas(wrap, bg=COL["bg"], highlightthickness=0)
+        vs = tk.Scrollbar(wrap, orient="vertical", command=self.feat_canvas.yview, bg=COL["card"], troughcolor=COL["bg"],
+                          activebackground=COL["border"])
+        self.feat_canvas.configure(yscrollcommand=vs.set)
+        vs.pack(side="right", fill="y")
+        self.feat_canvas.pack(side="left", fill="both", expand=True)
+        self.feat_inner = tk.Frame(self.feat_canvas, bg=COL["bg"])
+        self.feat_inner.grid_columnconfigure(0, weight=1)
+        self.feat_inner_id = self.feat_canvas.create_window((0, 0), window=self.feat_inner, anchor="nw")
+
+        def on_configure(e):
+            self.feat_canvas.configure(scrollregion=self.feat_canvas.bbox("all"))
+            self.feat_canvas.itemconfigure(self.feat_inner_id, width=self.feat_canvas.winfo_width())
+
+        self.feat_inner.bind("<Configure>", on_configure)
+        self.feat_canvas.bind("<Configure>", lambda e: self.feat_canvas.itemconfigure(self.feat_inner_id, width=e.width))
+
+        def on_wheel(e):
+            try:
+                if e.delta:
+                    self.feat_canvas.yview_scroll(int(-e.delta / 120), "units")
+                else:
+                    self.feat_canvas.yview_scroll(int(e.num == 4 or -1), "units")
+            except Exception:
+                pass
+
+        self.feat_canvas.bind("<Enter>", lambda e: self.feat_canvas.bind_all("<MouseWheel>", on_wheel))
+        self.feat_canvas.bind("<Leave>", lambda e: self.feat_canvas.unbind_all("<MouseWheel>"))
+        self.feat_summary = self._card(pad)
+        ctl["on_show"] = self._render_features
+        ctl["footer_extra"] = ("Проверить связи", lambda: self._probe_links())
+
+    def _engine_sizes(self):
+        """{engine: байты} — общий текст-энкодер (qwen3vl) считается один раз, в первой выбранной модели."""
+        out, shared = {}, False
+        for e in catalog.ENGINE_META:
+            tot = 0
+            for iid in catalog.ENGINE_ITEMS[e["id"]]:
+                if iid == "te_qwen3vl":
+                    if shared:
+                        continue
+                    shared = True
+                tot += catalog.item(iid)["size"]
+            out[e["id"]] = tot
+        return out
+
+    def _render_features(self):
+        tk, _ = self._mk()
+        keep = self.feat_canvas.yview()
+        for w in self.feat_inner.winfo_children():
+            w.destroy()
+        hw = self.hw or {}
+        V = self.V
+        if hw and not getattr(self, "features_prefilled", False):     # разумные галочки по железу — один раз
+            self.features_prefilled = True
+            df, de = core.default_selection(hw)
+            for k in V["feature"]:
+                V["feature"][k].set(k in df)
+            for k in V["engine"]:
+                V["engine"][k].set(k in de)
+            self.plan = self._build_plan(sizes_only=True)
+        plan = self.plan if self.hw else None
+        by_feat = plan["download_by_feature"] if plan else {}
+        sizes = self._engine_sizes()
+        nrow = [0]
+
+        def row_check(var, text, enabled=True, sub=False, size="", badge="", badge_col=None, desc=None):
+            r = nrow[0]
+            nrow[0] += 1
+            fr = tk.Frame(self.feat_inner, bg=COL["bg"])
+            fr.grid(row=r, column=0, sticky="ew", padx=(0, 8))      # отступ от полосы прокрутки справа
+            fr.grid_columnconfigure(1, weight=1)
+            tk.Checkbutton(fr, variable=var, text=text, command=self._features_changed, bg=COL["bg"], activebackground=COL["bg"],
+                           selectcolor=COL["bg"], fg=COL["text"], activeforeground=COL["text"], disabledforeground=COL["dim"],
+                           highlightthickness=0, anchor="w", font=FONT, state="normal" if enabled else "disabled",
+                           ).grid(row=0, column=0, sticky="w", padx=(34 if sub else 0, 10), pady=(0, 2))
+            if size:
+                tk.Label(fr, text=size, bg=COL["bg"], fg=COL["muted"], font=FONT).grid(row=0, column=2, sticky="e", padx=(10, 4), pady=(0, 2))
+            if badge:
+                tk.Label(fr, text=badge, bg=COL["bg"], fg=badge_col or COL["dim"], font=FONT, justify="right").grid(row=0, column=3, sticky="e", padx=(4, 0), pady=(0, 2))
+            if desc:
+                tk.Label(fr, text=desc, bg=COL["bg"], fg=COL["muted"], font=FONT, wraplength=720, justify="left").grid(
+                    row=1, column=0, columnspan=4, sticky="w", padx=(34 if sub else 0, 0), pady=(0, 6))
+            return fr
+
+        def row_widget(fn):
+            r = nrow[0]
+            nrow[0] += 1
+            w = fn()
+            w.grid(row=r, column=0, sticky="ew")
+            return w
+
+        tier = hwmod.tier_by_id(V["tier"].get()) or {}
+        for feat in core.FEATURES:
+            fid = feat["id"]
+            st, msg = "ok", ""
+            if fid == "video":
+                st, msg = core.video_status(hw)
+            elif fid == "vision":
+                st, msg = core.vision_status(hw, tier)
+            elif fid == "telegram" and not V["tg_token"].get().strip():
+                msg = "токен можно вставить позже"
+            enabled = st != "blocked"
+            if not enabled:
+                V["feature"][fid].set(False)
+            col = COL["warn"] if st == "warn" else COL["danger"] if st == "blocked" else COL["dim"]
+            if fid == "agent":
+                V["feature"][fid].set(True)
+                row_check(V["feature"][fid], "%s  %s" % (feat["icon"], feat["name"]), enabled=False,
+                          size="ядро — ставится всегда", desc=feat["desc"])
+                continue
+            row_check(V["feature"][fid], "%s  %s" % (feat["icon"], feat["name"]), enabled=enabled,
+                      size=("+ " + tasks.fmt_gb(by_feat.get(fid, 0))) if by_feat.get(fid) else "",
+                      badge=msg, badge_col=col, desc=feat["desc"])
+            if fid == "image" and V["feature"][fid].get():
+                for e in catalog.ENGINE_META:
+                    es, em = core.engine_status(e["id"], hw)
+                    en = es != "blocked"
+                    if not en:
+                        V["engine"][e["id"]].set(False)
+                    b = em or ("нужен токен Hugging Face" if e["id"] == "ideogram" and not V["hf_token"].get().strip() else "")
+                    row_check(V["engine"][e["id"]], "%s — %s" % (e["name"], e["style"]), enabled=en, sub=True,
+                              size=tasks.fmt_gb(sizes.get(e["id"], 0)), badge=b,
+                              badge_col=COL["warn"] if es == "warn" else COL["dim"], desc=e["desc"])
+                row_widget(self._comfy_row)
+            if fid == "telegram" and V["feature"][fid].get():
+                def tg_row():
+                    fr = tk.Frame(self.feat_inner, bg=COL["bg"])
+                    tk.Label(fr, text="Токен бота (у @BotFather):", bg=COL["bg"], fg=COL["muted"], font=FONT).pack(side="left", padx=(34, 8), pady=(0, 6))
+                    tk.Entry(fr, textvariable=V["tg_token"], bg=COL["input"], fg=COL["text"], insertbackground=COL["text"], relief="flat",
+                             highlightthickness=1, highlightbackground=COL["border"], highlightcolor=COL["accent"], width=30, font=FONT, show="•").pack(side="left", pady=(0, 6))
+                    tk.Label(fr, text="владелец — первый написавший боту", bg=COL["bg"], fg=COL["dim"], font=FONT).pack(side="left", padx=10, pady=(0, 6))
+                    return fr
+                row_widget(tg_row)
+        if V["feature"]["image"].get() and V["engine"]["ideogram"].get():
+            def hf_row():
+                fr = tk.Frame(self.feat_inner, bg=COL["bg"])
+                fr.grid_columnconfigure(1, weight=1)
+                tk.Label(fr, text="Токен Hugging Face (для Ideogram 4.6):", bg=COL["bg"], fg=COL["muted"], font=FONT).grid(row=0, column=0, sticky="w", pady=(6, 0))
+                tk.Entry(fr, textvariable=V["hf_token"], bg=COL["input"], fg=COL["text"], insertbackground=COL["text"], relief="flat",
+                         highlightthickness=1, highlightbackground=COL["border"], highlightcolor=COL["accent"], width=32, font=FONT, show="•").grid(row=0, column=1, sticky="w", padx=(8, 8), pady=(6, 0))
+                tk.Button(fr, text="где взять?", command=lambda: webbrowser.open("https://huggingface.co/settings/tokens"), bg=COL["bg"], fg=COL["accent"],
+                          activebackground=COL["bg"], activeforeground=COL["accent_dark"], relief="flat", bd=0, cursor="hand2", font=FONT).grid(row=0, column=2, sticky="w", pady=(6, 0))
+                tk.Label(fr, text="бесплатный токен «Read»; на странице модели нужно войти и принять лицензию — иначе она не скачается",
+                         bg=COL["bg"], fg=COL["dim"], font=FONT).grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 6))
+                return fr
+            row_widget(hf_row)
+        self.feat_summary.pack_forget()
+        self.feat_summary.pack(fill="x", pady=(8, 0))
+        self._render_summary()
+        self.feat_inner.update_idletasks()
+        self.feat_canvas.configure(scrollregion=self.feat_canvas.bbox("all"))
+        self.feat_canvas.yview_moveto(keep[0] if keep else 0.0)
+
+    def _comfy_row(self):
+        tk, _ = self._mk()
+        V = self.V
+        fr = tk.Frame(self.feat_inner, bg=COL["bg"])
+        fr.grid_columnconfigure(3, weight=1)
+        tk.Label(fr, text="Движок ComfyUI:", bg=COL["bg"], fg=COL["muted"], font=FONT).grid(row=0, column=0, padx=(34, 6), sticky="w", pady=(0, 6))
+        tk.Radiobutton(fr, text="скачать portable", variable=V["comfy_mode"], value="download", command=self._features_changed,
+                       bg=COL["bg"], activebackground=COL["bg"], selectcolor=COL["bg"], fg=COL["text"], activeforeground=COL["text"],
+                       highlightthickness=0, font=FONT).grid(row=0, column=1, sticky="w", pady=(0, 6))
+        tk.Radiobutton(fr, text="уже установлен:", variable=V["comfy_mode"], value="existing", command=self._features_changed,
+                       bg=COL["bg"], activebackground=COL["bg"], selectcolor=COL["bg"], fg=COL["text"], activeforeground=COL["text"],
+                       highlightthickness=0, font=FONT).grid(row=0, column=2, sticky="w", padx=(8, 6), pady=(0, 6))
+        tk.Entry(fr, textvariable=V["comfy_existing"], bg=COL["input"], fg=COL["text"], insertbackground=COL["text"], relief="flat",
+                 highlightthickness=1, highlightbackground=COL["border"], highlightcolor=COL["accent"], font=FONT).grid(row=0, column=3, sticky="ew", pady=(0, 6))
+        tk.Button(fr, text="Обзор…", command=lambda: self._browse_dir(V["comfy_existing"]), bg=COL["card"], fg=COL["text"],
+                  activebackground=COL["border"], activeforeground=COL["text"], relief="flat", bd=0, cursor="hand2", font=FONT).grid(row=0, column=4, padx=(6, 0), pady=(0, 6))
+        return fr
+
+    def _render_summary(self):
+        tk, _ = self._mk()
+        for w in self.feat_summary.winfo_children():
+            w.destroy()
+        plan = self.plan
+        if not plan:
+            self._label(self.feat_summary, "Загрузка: —").pack(anchor="w", padx=18, pady=12)
+            return
+        parts = []
+        names = {"agent": "агент", "vision": "зрение", "image": "картинки", "video": "видео", "voice": "голос", "telegram": "Telegram"}
+        for k, v in plan["download_by_feature"].items():
+            if v > 0.005:
+                parts.append("%s %s" % (names[k], tasks.fmt_gb(v * tasks.GB)))
+        top = tk.Frame(self.feat_summary, bg=COL["card"])
+        top.pack(fill="x", padx=18, pady=(12, 0))
+        row1 = tk.Frame(top, bg=COL["card"])
+        row1.pack(fill="x")
+        tk.Label(row1, text="К загрузке: %s" % tasks.fmt_gb(plan["download_gb"] * tasks.GB), bg=COL["card"], fg=COL["text"], font=FONT_H2).pack(side="left")
+        tk.Label(row1, text="   на диске ≈ %s (модели) + %.0f ГБ (программа)" % (tasks.fmt_gb(plan["disk_models_gb"] * tasks.GB), plan["disk_install_gb"]),
+                 bg=COL["card"], fg=COL["muted"], font=FONT).pack(side="left")
+        self._label(top, "  ·  ".join(parts), COL["dim"], bg=COL["card"], wraplength=780, justify="left").pack(anchor="w", pady=(2, 0))
+        self._label(self.feat_summary, "", bg=COL["card"]).pack(pady=(0, 10))
+
+    def _plan_sizes(self):
+        try:
+            plan = self._build_plan(sizes_only=True)
+            return plan["download_by_feature"] if plan else {}
+        except Exception:
+            return {}
+
+    def _build_plan(self, sizes_only=False):
+        V = self.V
+        if self.hw is None:
+            return None
+        if not V["tier"].get():
+            V["tier"].set(self.hw.get("tier_recommended") or "lite")
+        if sizes_only:
+            opts = {"tier": V["tier"].get(), "features": {k for k, v in V["feature"].items() if v.get()},
+                    "engines": {k for k, v in V["engine"].items() if v.get()}, "install_dir": V["install_dir"].get() or "C:\\CloneCode",
+                    "models_dir": V["models_dir"].get() or "C:\\CloneCode\\models", "data_dir": V["data_dir"].get() or "C:\\CloneCode",
+                    "comfy_dir": V["comfy_existing"].get() if V["comfy_mode"].get() == "existing" else "", "hf_token": V["hf_token"].get(), "tg_token": V["tg_token"].get()}
+            try:
+                return core.build_plan(opts, self.hw)
+            except ValueError:
+                return None
+        return core.build_plan({
+            "tier": V["tier"].get(), "features": {k for k, v in V["feature"].items() if v.get()},
+            "engines": {k for k, v in V["engine"].items() if v.get()}, "install_dir": V["install_dir"].get(),
+            "models_dir": V["models_dir"].get(), "data_dir": V["data_dir"].get(),
+            "comfy_dir": V["comfy_existing"].get() if V["comfy_mode"].get() == "existing" else "",
+            "hf_token": V["hf_token"].get(), "tg_token": V["tg_token"].get()}, self.hw)
+
+    def _features_changed(self):
+        V = self.V
+        if V["feature"]["video"].get() and not V["feature"]["image"].get():
+            V["feature"]["image"].set(True)
+        if V["comfy_mode"].get() == "existing" and not V["comfy_existing"].get().strip():
+            V["comfy_mode"].set("download")
+        self.plan = self._build_plan(sizes_only=True)
+        self._render_features()
+
+    def _probe_links(self):
+        tk, _ = self._mk()
+        if not self.plan:
+            return
+        urls = []
+        try:
+            it = catalog.item("uv")
+            info = tasks.probe(it["url"])
+            urls.append("GitHub: HTTP %s" % info["status"])
+        except Exception as e:
+            urls.append("GitHub: недоступен (%s)" % str(e)[:80])
+        try:
+            it = catalog.item("llm_fast")
+            info = tasks.probe(it["url"])
+            urls.append("Hugging Face: HTTP %s, %s" % (info["status"], tasks.fmt_gb(info["size"])))
+        except Exception as e:
+            urls.append("Hugging Face: недоступен (%s)" % str(e)[:80])
+        self.hint.configure(text="   ·   ".join(urls), fg=COL["ok"] if all("200" in u or "302" in u for u in urls) else COL["danger"])
+
+    # ---------------------------------------------------------- пути
+    def _pg_paths(self, f, ctl):
+        tk, _ = self._mk()
+        pad = tk.Frame(f, bg=COL["bg"])
+        pad.pack(fill="both", expand=True, padx=48, pady=(28, 20))
+        self._label(pad, "Куда ставить?", font=FONT_H).pack(anchor="w")
+        self._label(pad, "Программа и модели могут лежать на разных дисках. Для большого «мозга» (20 ГБ) модели лучше держать на SSD — "
+                         "он загружается заметно быстрее.", COL["muted"], wraplength=self._wrap(800), justify="left").pack(anchor="w", pady=(4, 14))
+        self.path_rows = tk.Frame(pad, bg=COL["bg"])
+        self.path_rows.pack(fill="x")
+        self.path_specs = [("install_dir", "Программа", "Clone Code, Python и инструменты (≈ 2 ГБ)"),
+                           ("models_dir", "Модели", "llama.cpp, языковые модели, ComfyUI и модели картинок/видео"),
+                           ("data_dir", "Данные", "диалоги, память, сгенерированные работы (переживают переустановку)")]
+        self.path_status = {}
+        for i, (key, title, desc) in enumerate(self.path_specs):
+            c = self._card(self.path_rows)
+            c.pack(fill="x", pady=(0, 10))
+            tk.Label(c, text=title, bg=COL["card"], fg=COL["text"], font=FONT_B).grid(row=0, column=0, sticky="w", padx=(16, 12), pady=(12, 0))
+            tk.Label(c, text=desc, bg=COL["card"], fg=COL["muted"], font=FONT).grid(row=0, column=1, sticky="w", pady=(12, 0))
+            e = tk.Entry(c, textvariable=self.V[key], bg=COL["input"], fg=COL["text"], insertbackground=COL["text"], relief="flat",
+                         highlightthickness=1, highlightbackground=COL["border"], highlightcolor=COL["accent"], font=FONT)
+            e.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(16, 12), pady=(6, 2))
+            tk.Button(c, text="Обзор…", command=lambda k=key: self._browse_dir(self.V[k]), bg=COL["card"], fg=COL["accent"],
+                      activebackground=COL["border"], activeforeground=COL["accent_dark"], relief="flat", bd=0, cursor="hand2", font=FONT).grid(row=1, column=2, padx=(0, 12), pady=(6, 2))
+            c.grid_columnconfigure(1, weight=1)
+            self.path_status[key] = self._label(c, "", COL["dim"], bg=COL["card"], anchor="w")
+            self.path_status[key].grid(row=2, column=0, columnspan=3, sticky="w", padx=(16, 16), pady=(0, 10))
+            self.V[key].trace_add("write", lambda *a, k=key: self.root.after(150, self._validate_paths))
+        opts = self._card(pad)
+        opts.pack(fill="x", pady=(4, 0))
+        for text, var in (("Ярлык на рабочем столе", self.V["desk"]), ("Ярлык в меню «Пуск»", self.V["start"]),
+                          ("Запускать Telegram-бота при входе в Windows", self.V["autostart"]),
+                          ("Перепроверять контрольные суммы уже скачанных файлов (медленно)", self.V["verify"])):
+            tk.Checkbutton(opts, text=text, variable=var, bg=COL["card"], activebackground=COL["card"], selectcolor=COL["card"],
+                           fg=COL["text"], activeforeground=COL["text"], highlightthickness=0, anchor="w", font=FONT).pack(anchor="w", padx=16, pady=(10 if text.startswith("Ярлык на") else 0, 0))
+        tk.Frame(opts, bg=COL["card"], height=10).pack()
+        ctl["on_show"] = self._show_paths
+        ctl["can_next"] = self._paths_ok
+        ctl["next"] = "Установить"
+
+    def _show_paths(self):
+        if not self.paths_prefilled:
+            self.paths_prefilled = True
+            hw = self.hw or {}
+            d = core.default_paths(hw)
+            ex = _existing_config(d["install_dir"])
+            if ex:
+                self.V["install_dir"].set(d["install_dir"])
+                self.V["models_dir"].set(os.path.dirname(os.path.dirname(ex.get("llama_server") or "")) or d["models_dir"])
+                self.V["data_dir"].set(ex.get("workdir") or d["data_dir"])
+                if ex.get("comfy_dir") and not ex["comfy_dir"].startswith(d["models_dir"]):
+                    self.V["comfy_existing"].set(ex["comfy_dir"])
+                    self.V["comfy_mode"].set("existing")
+            else:
+                for k in d:
+                    self.V[k].set(d[k])
+        self._validate_paths()
+
+    def _browse_dir(self, var):
+        from tkinter import filedialog
+        p = filedialog.askdirectory(initialdir=var.get() or os.path.expanduser("~"), title="Выберите папку", parent=self.root)
+        if p:
+            var.set(os.path.normpath(p))
+            self._features_changed()
+
+    def _validate_paths(self):
+        plan = self._build_plan(sizes_only=True)
+        for key, title, _ in self.path_specs:
+            v = self.V[key].get()
+            probs = core.path_problems(key, v, plan) if v else []
+            if probs:
+                txt, col = "✕ " + probs[0], COL["danger"]
+            else:
+                free = core.free_gb(v) if os.path.isabs(v) else 0
+                txt, col = "✓ свободно %.0f ГБ" % free, COL["ok"]
+            self.path_status[key].configure(text=txt, fg=col)
+        self.plan = plan
+        self._paths_ok()
+
+    def _paths_ok(self):
+        plan = self.plan
+        if not plan:
+            return False, "не удалось составить план (проверьте предыдущие шаги)"
+        for key, title, _ in self.path_specs:
+            probs = core.path_problems(key, self.V[key].get(), plan)
+            if probs:
+                return False, "%s: %s" % (title.lower(), probs[0])
+        return True, ""
+
+    # ---------------------------------------------------------- установка
+    def _pg_install(self, f, ctl):
+        tk, ttk = self._mk()
+        pad = tk.Frame(f, bg=COL["bg"])
+        pad.pack(fill="both", expand=True, padx=48, pady=(28, 20))
+        self._label(pad, "Установка", font=FONT_H).pack(anchor="w")
+        self.inst_step = self._label(pad, "Готовлюсь…", COL["text"], font=FONT_B)
+        self.inst_step.pack(anchor="w", pady=(12, 4))
+        self.pb_step = ttk.Progressbar(pad, mode="determinate", maximum=100)
+        self.pb_step.pack(fill="x", pady=(0, 12))
+        self.inst_item = self._label(pad, "", COL["muted"])
+        self.inst_item.pack(anchor="w", pady=(4, 2))
+        self.pb_item = ttk.Progressbar(pad, mode="determinate", maximum=100)
+        self.pb_item.pack(fill="x", pady=(0, 4))
+        self.inst_stats = self._label(pad, "", COL["muted"])
+        self.inst_stats.pack(anchor="w")
+        logc = self._card(pad)
+        logc.pack(fill="both", expand=True, pady=(10, 0))
+        self.log = tk.Text(logc, bg=COL["input"], fg=COL["text"], font=FONT_MONO, relief="flat", wrap="word", height=12,
+                           insertbackground=COL["text"], padx=10, pady=8, state="disabled")
+        vs = tk.Scrollbar(logc, orient="vertical", command=self.log.yview, bg=COL["card"], troughcolor=COL["input"])
+        self.log.configure(yscrollcommand=vs.set)
+        vs.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+        for tag, col in (("info", "#b8b8b8"), ("ok", COL["ok"]), ("warn", COL["warn"]), ("err", COL["danger"]), ("cmd", "#777777")):
+            self.log.tag_configure(tag, foreground=col)
+        ctl["on_show"] = self._start_install
+        ctl["next"] = "Остановить"
+
+    def _log(self, level, text):
+        self.log.configure(state="normal")
+        self.log.insert("end", text + "\n", level if level in ("info", "ok", "warn", "err", "cmd") else "info")
+        if int(self.log.index("end-1c").split(".")[0]) > 700:
+            self.log.delete("1.0", "200.0")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _start_install(self):
+        if self.installing:
+            return
+        self.plan = self._build_plan()
+        if not self.plan:
+            self.go(self.idx - 1)
+            return
+        self.installing = True
+        self._log("info", "Установка начата %s" % time.strftime("%Y-%m-%d %H:%M"))
+        V = self.V
+        opts = {"shortcuts_desktop": V["desk"].get(), "shortcuts_startmenu": V["start"].get(),
+                "autostart": V["autostart"].get() and "telegram" in self.plan["features"], "verify_existing": V["verify"].get()}
+        self.installer = Installer(self.plan, ui=UiBridge(self.q), options=opts)
+        threading.Thread(target=self._worker, daemon=True, name="install").start()
+
+    def _worker(self):
+        try:
+            res = self.installer.run()
+            self.q.put(("done", res))
+        except tasks.Cancelled:
+            self.q.put(("cancelled", None))
+        except tasks.GatedError as e:
+            self.q.put(("error", str(e), e.page))
+        except Exception as e:
+            self.q.put(("error", "%s: %s" % (type(e).__name__, e), traceback.format_exc()))
+
+    # ---------------------------------------------------------- финал
+    def _pg_finish(self, f, ctl):
+        tk, _ = self._mk()
+        pad = tk.Frame(f, bg=COL["bg"])
+        pad.pack(fill="both", expand=True, padx=48, pady=(28, 20))
+        self.fin_title = self._label(pad, "", font=FONT_H)
+        self.fin_title.pack(anchor="w", pady=(8, 0))
+        self.fin_body = self._card(pad)
+        self.fin_body.pack(fill="both", expand=True, pady=(16, 10))
+        self.fin_lines = tk.Frame(self.fin_body, bg=COL["card"])
+        self.fin_lines.pack(fill="both", expand=True, padx=20, pady=16)
+        tk.Checkbutton(pad, text="Запустить Clone Code", variable=self.V["launch"], bg=COL["bg"], activebackground=COL["bg"],
+                       selectcolor=COL["bg"], fg=COL["text"], activeforeground=COL["text"], highlightthickness=0, anchor="w", font=FONT).pack(anchor="w")
+        ctl["next"] = "Готово"
+        ctl["on_show"] = self._render_finish
+
+    def _render_finish(self):
+        tk, _ = self._mk()
+        for w in self.fin_lines.winfo_children():
+            w.destroy()
+        res = self.finish if hasattr(self, "finish") else None
+        if not res:
+            return
+        self.fin_title.configure(text="Готово — Clone Code установлен", fg=COL["ok"])
+        p = self.plan
+        names = {"agent": "Агент", "vision": "Зрение", "image": "Картинки", "video": "Видео", "voice": "Голосовой ввод", "telegram": "Telegram"}
+        eng = ", ".join(next(e["name"] for e in catalog.ENGINE_META if e["id"] == x) for x in sorted(p["engines"]))
+        rows = [
+            ("Сэтап", "%s %s" % (p["tier"]["icon"], p["tier"]["name"])),
+            ("Функции", " · ".join(names[k] for k in ("agent", "vision", "image", "video", "voice", "telegram") if k in p["features"])
+             + ((" (%s)" % eng) if eng and "image" in p["features"] else "")),
+            ("Программа", p["install_dir"]),
+            ("Модели", p["models_dir"] if not p["comfy_existing"] else "%s · ComfyUI: %s" % (p["models_dir"], p["comfy_dir"])),
+            ("Данные", p["data_dir"]),
+            ("Скачано", "%s за %s%s" % (tasks.fmt_gb(res["downloaded_gb"] * tasks.GB), tasks.fmt_eta(res["seconds"]),
+                                   (", пропущено уже готового: %d" % res["skipped"]) if res["skipped"] else "")),
+        ]
+        for n, (k, v) in enumerate(rows):
+            self._label(self.fin_lines, k, COL["muted"], bg=COL["card"]).grid(row=n, column=0, sticky="nw", padx=(0, 16), pady=4)
+            self._label(self.fin_lines, v, COL["text"], bg=COL["card"], wraplength=640, justify="left").grid(row=n, column=1, sticky="w", pady=4)
+        tips = []
+        if "telegram" in p["features"] and not p.get("tg_token"):
+            tips.append("Telegram: вставьте токен бота (у @BotFather) в config.json → telegram_token, затем запустите «Clone Code Telegram».")
+        if "telegram" in p["features"] and p.get("tg_token"):
+            tips.append("Telegram: первым сообщением боту вы становитесь его владельцем.")
+        if "video" not in p["features"] and core.video_status(self.hw or {})[0] != "blocked":
+            tips.append("Видео и недостающие модели можно добавить позже — снова запустите установщик, докачается только новое.")
+        for w in res["warnings"]:
+            tips.append(w)
+        if tips:
+            self._label(self.fin_lines, "", bg=COL["card"]).grid(row=len(rows), column=0, columnspan=2, pady=(8, 0))
+            for i, t in enumerate(tips):
+                self._label(self.fin_lines, "• " + t, COL["warn"], bg=COL["card"], wraplength=760, justify="left").grid(row=len(rows) + 1 + i, column=0, columnspan=2, sticky="w", pady=2)
+
+    # ---------------------------------------------------------- навигация
+    def show(self, i):
+        self.idx = i
+        for n, p in enumerate(self.pages):
+            if n == i:
+                p["frame"].grid()
+            else:
+                p["frame"].grid_remove()
+        self.hint.configure(text="", fg=COL["warn"])
+        for w in self._footer_extra:
+            w.destroy()
+        self._footer_extra = []
+        pg = self.pages[i]
+        if pg.get("footer_extra"):
+            b = self._button(self.btn_back.master, pg["footer_extra"][0], pg["footer_extra"][1])
+            b.pack(side="left", padx=(24, 4), before=self.btn_back)
+            self._footer_extra.append(b)
+        self.btn_back.configure(state="normal" if i not in (0, 5, 6) else "disabled")
+        self.btn_next.configure(text=pg.get("next") or ("Далее ▶" if i else "Начать ▶"), state="normal")
+        if i == 5:
+            self.retry = False
+        if pg.get("on_show"):
+            pg["on_show"]()
+
+    def go(self, i):
+        if i < 0 or i >= len(self.pages):
+            return
+        if i == 5:
+            return                                  # к установке — только кнопкой «Установить»
+        self.show(i)
+
+    def on_next(self):
+        i = self.idx
+        pg = self.pages[i]
+        if i == 6:
+            self.finish_close()
+            return
+        if i == 5:
+            if self.retry:
+                self.retry = False
+                self._start_install()
+            else:
+                self.cancel_install()
+            return
+        ok, why = (pg.get("can_next") or (lambda: (True, "")))()
+        if not ok:
+            self.hint.configure(text=why, fg=COL["danger"])
+            return
+        if i == 4:
+            try:
+                self.plan = self._build_plan()
+            except ValueError as e:
+                self.hint.configure(text=str(e), fg=COL["danger"])
+                return
+            if not self.plan:
+                self.hint.configure(text="не удалось составить план установки", fg=COL["danger"])
+                return
+        self.hint.configure(text="")
+        self.show(i + 1)
+
+    def finish_close(self):
+        if self.V["launch"].get() and self.installer:
+            try:
+                self.installer.launch()
+            except Exception as e:
+                self._log("warn", "не удалось запустить: %s" % e)
+        self.root.destroy()
+
+    def cancel_install(self):
+        from tkinter import messagebox
+        if not self.installing:
+            self.go(4)
+            return
+        if messagebox.askyesno("Clone Code", "Остановить установку?\n\nСкачанное останется на диске — при следующем запуске продолжится с места остановки.",
+                               parent=self.root):
+            self.installer.request_cancel()
+            self.btn_next.configure(text="Останавливаю…", state="disabled")
+
+    def on_close(self):
+        from tkinter import messagebox
+        if self.installing:
+            if messagebox.askyesno("Clone Code", "Установка ещё идёт. Прервать и закрыть?", parent=self.root):
+                self.installer.request_cancel()
+                self.root.after(2500, self.root.destroy)
+            return
+        self.root.destroy()
+
+    # ---------------------------------------------------------- события из потока
+    def _poll(self):
+        try:
+            while True:
+                ev = self.q.get_nowait()
+                kind = ev[0]
+                if kind == "hw":
+                    if self.idx == 1:
+                        self._render_hw()
+                    elif self.idx in (2, 3):
+                        self.pages[self.idx]["on_show"]()
+                elif kind == "step":
+                    _, title, idx, total = ev
+                    self.inst_step.configure(text="Шаг %d из %d · %s" % (idx, total, title))
+                    self.pb_step.configure(value=100.0 * (idx - 1) / max(1, total))
+                    self.inst_item.configure(text="")
+                    self.pb_item.configure(value=0)
+                    self.inst_stats.configure(text="")
+                    self._log("info", "=== %s" % title)
+                elif kind == "item":
+                    _, title, size = ev
+                    self.inst_item.configure(text="⬇  %s" % title)
+                    self.pb_item.configure(value=0)
+                    self.inst_stats.configure(text="0 %s" % tasks.fmt_gb(size))
+                elif kind == "progress":
+                    _, done, total, speed, checking = ev
+                    pct = 100.0 * done / total if total else 0
+                    self.pb_item.configure(value=pct)
+                    if checking:
+                        self.inst_stats.configure(text="проверяю уже скачанное: %s из %s" % (tasks.fmt_gb(done), tasks.fmt_gb(total)))
+                    else:
+                        eta = (total - done) / speed if speed else 0
+                        self.inst_stats.configure(text="%d%%  ·  %s из %s  ·  %s  ·  осталось %s" % (
+                            pct, tasks.fmt_gb(done), tasks.fmt_gb(total), tasks.fmt_speed(speed), tasks.fmt_eta(eta)))
+                elif kind == "log":
+                    self._log(ev[1], ev[2])
+                elif kind == "done":
+                    self.installing = False
+                    self.finish = ev[1]
+                    self.pb_step.configure(value=100)
+                    self._log("ok", "Установка завершена за %s" % tasks.fmt_eta(ev[1]["seconds"]))
+                    self.show(6)
+                elif kind == "cancelled":
+                    self.installing = False
+                    self._log("warn", "Остановлено пользователем. Уже скачанное сохранено — запустите установку снова, чтобы продолжить.")
+                    self.pb_step.configure(value=0)
+                    self.btn_next.configure(text="Повторить", state="normal")
+                elif kind == "error":
+                    self.installing = False
+                    text = ev[1]
+                    page = ev[2] if len(ev) > 2 else ""
+                    self._log("err", "ОШИБКА: " + text)
+                    if isinstance(page, str) and page.startswith("http"):
+                        self._log("warn", "Откройте страницу модели, войдите и примите лицензию, затем нажмите «Повторить»: " + page)
+                        try:
+                            webbrowser.open(page)
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            os.makedirs(self.plan["install_dir"], exist_ok=True)
+                            tp = os.path.join(self.plan["install_dir"], "installer-error.log")
+                            with open(tp, "w", encoding="utf-8") as fh:
+                                fh.write(page or "")
+                            self._log("warn", "Подробности: " + tp)
+                        except Exception:
+                            pass
+                    self.btn_next.configure(text="Повторить", state="normal")
+                    self.hint.configure(text="Установка прервалась из-за ошибки. Нажмите «Повторить» — докачается с места остановки.", fg=COL["danger"])
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        self.root.after(100, self._poll)
+
+
+def run_gui():
+    import tkinter as tk
+    root = tk.Tk()
+    SetupApp(root)
+    root.mainloop()
+    return 0
+
+
+def main(argv):
+    a = parse_args(argv)
+    if "selftest" in a or "plan" in a or "unattended" in a:
+        out = Out(a.get("log") or (None if sys.stdout is not None else DEFAULT_LOG))
+        try:
+            if "selftest" in a:
+                rc = cmd_selftest(out, a)
+            elif "plan" in a:
+                rc = cmd_plan(out, a)
+            else:
+                rc = cmd_unattended(out, a)
+        finally:
+            out.close()
+        if a.get("log") is None and sys.stdout is None:
+            message_box(("См. лог: %s" % DEFAULT_LOG), "Clone Code — установщик")
+        return rc
+    return run_gui()
+
+
+if __name__ == "__main__":
+    try:
+        rc = main(sys.argv[1:])
+    except Exception:
+        try:
+            with open(DEFAULT_LOG, "a", encoding="utf-8") as _f:
+                _f.write(traceback.format_exc() + "\n")
+        except Exception:
+            pass
+        rc = 1
+    sys.exit(rc)

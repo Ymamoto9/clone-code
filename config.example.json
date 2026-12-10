@@ -1,0 +1,50 @@
+{
+  "_readme": "Пример config.json. Установщик заполняет config.json сам; при запуске из исходников этот файл копируется в config.json автоматически. Относительные пути считаются от папки программы (где лежит klod.py), %USERPROFILE% раскрывается. Токены в репозиторий не класть: config.json в .gitignore.",
+  "llama_server": "models\\llama.cpp\\llama-server.exe",
+  "brain_model": "models\\llm\\Huihui-Qwen3.6-35B-A3B-abliterated-Q4_K.gguf",
+  "vlm_model": "models\\vlm\\Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
+  "vlm_mmproj": "models\\vlm\\mmproj-f16.gguf",
+  "brain_port": 8900,
+  "vlm_port": 8901,
+  "fast_model": "models\\llm\\Huihui-Qwen3-4B-Instruct-2507-abliterated-Q4_K_M.gguf",
+  "fast_port": 8902,
+  "fast_ctx": 16384,
+  "n_ctx": 32768,
+  "ngl": 999,
+  "brain_cpu_moe": true,
+  "comfy": "http://127.0.0.1:8188",
+  "comfy_output": "models\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI\\output",
+  "comfy_input": "models\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI\\input",
+  "video_output": "models\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI\\output\\video",
+  "python_embeded": "models\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe",
+  "make_video_py": "vendor\\make_video.py",
+  "image_checkpoint": "animagine-xl-4.0.safetensors",
+  "telegram_token": "",
+  "owner_id": 0,
+  "workdir": "%USERPROFILE%\\CloneCode",
+  "idle_kill_minutes": 90,
+  "telegram_public": false,
+  "max_iterations": 90,
+  "projects": {
+    "main": {
+      "path": ""
+    }
+  },
+  "active_project": "main",
+  "model_mode": "auto",
+  "custom_models": {},
+  "comfy_python": "models\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe",
+  "comfy_dir": "models\\ComfyUI\\ComfyUI_windows_portable",
+  "comfy_start_timeout": 240,
+  "gen_free_vram": true,
+  "telegram_proxy": "",
+  "ffmpeg": "",
+  "features": {
+    "agent": true,
+    "vision": true,
+    "image": true,
+    "video": true,
+    "voice": true,
+    "telegram": true
+  }
+}

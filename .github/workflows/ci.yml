@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.14"
+
+      - name: Виртуальное окружение и зависимости
+        run: |
+          uv venv .venv --python 3.14
+          uv pip install --python .venv/Scripts/python.exe -r requirements.txt
+
+      - name: Синтаксис Python
+        run: .venv/Scripts/python.exe -m compileall -q klod installer klod.py vendor
+
+      - name: Синтаксис JavaScript интерфейса
+        run: |
+          node --check web/app.js
+          node --check web/gen.js
+
+      - name: Установщик — проверка железа и планов (selftest)
+        run: .venv/Scripts/python.exe installer/installer.py --selftest
+
+      - name: Установщик — тесты (докачка, хеши, планы, config.json)
+        run: .venv/Scripts/python.exe -m unittest discover -s installer/tests -v
