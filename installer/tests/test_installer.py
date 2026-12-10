@@ -278,6 +278,7 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
     drop_after = None            # (байт, число обрывов): оборвать первые GET после N байт
     no_etag = False
     cdn_etag = None              # имитация Hugging Face: /resolve -> 302 с X-Linked-Etag, /cdn -> другой ETag
+    plain_etag = None           # имитация codeload.github.com: обычный ETag (64 hex), не равный sha256
     dropped = 0
     gated = False
     ranges = []
@@ -292,8 +293,11 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(length))
         if self.cdn_etag:
             self.send_header("ETag", '"%s"' % self.cdn_etag)      # как у CDN Hugging Face: другой хеш
+        elif self.plain_etag:
+            self.send_header("ETag", '"%s"' % self.plain_etag)    # как у codeload.github.com: хеш представления
         elif not self.no_etag:
-            self.send_header("ETag", '"%s"' % self.sha)
+            self.send_header("X-Linked-Etag", '"%s"' % self.sha)  # как у huggingface.co: sha256 LFS-файла
+            self.send_header("ETag", '"%s"' % ("cd" * 32))        # обычный ETag — НЕ sha256, проверке не подлежит
         if self.gated:
             self.send_header("X-Error-Code", "GatedRepo")
         self.end_headers()
@@ -360,6 +364,7 @@ class Download(unittest.TestCase):
         RangeHandler.dropped = 0
         RangeHandler.no_etag = False
         RangeHandler.cdn_etag = None
+        RangeHandler.plain_etag = None
         RangeHandler.gated = False
         RangeHandler.ranges = []
         RangeHandler.hits = 0
@@ -457,6 +462,17 @@ class Download(unittest.TestCase):
         url = self.srv.url.replace("/file.bin", "/resolve")
         dest = os.path.join(self.tmp, "file.bin")
         n, new = tasks.download([{"url": url, "size": len(self.data), "sha256": RangeHandler.sha}], dest)
+        self.assertTrue(new)
+        self.assertEqual(n, len(self.data))
+        with open(dest, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), RangeHandler.sha)
+
+    def test_generic_etag_is_not_a_checksum(self):
+        """codeload.github.com (архивы нод) отдаёт ETag — хеш представления, а не sha256 содержимого.
+        Если принять его за контрольную сумму, архив «повреждён» после каждой загрузки."""
+        dest = os.path.join(self.tmp, "node.zip")
+        RangeHandler.plain_etag = "ab" * 32
+        n, new = tasks.download(self.src(), dest)
         self.assertTrue(new)
         self.assertEqual(n, len(self.data))
         with open(dest, "rb") as f:

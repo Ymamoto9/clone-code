@@ -129,13 +129,14 @@ def probe(url, headers=None, timeout=40):
         if hh:
             if not info["size"]:
                 info["size"] = int(hh.get("X-Linked-Size") or hh.get("Content-Length") or 0)
-            # X-Linked-Etag на huggingface.co — это sha256 LFS-файла; ETag самого CDN — другой хеш (xet),
-            # поэтому берём ПЕРВЫЙ подходящий по цепочке и дальше не переписываем
-            sha = (hh.get("X-Linked-Etag") or hh.get("ETag") or "").strip('"').strip("W/")
-            if sha.startswith("sha256:") and len(sha) == 71:
-                sha = sha[7:]
-            if len(sha) == 64 and not info["sha256"]:
-                info["sha256"] = sha
+            # Хеш файла сервер сообщает только в X-Linked-Etag (Hugging Face: sha256 LFS-файла).
+            # Обычный ETag — это хеш ПРЕДСТАВЛЕНИЯ (у CDN HF — xet-хеш, у codeload.github.com — свой),
+            # он не равен sha256 содержимого, поэтому для проверки не годится.
+            linked = (hh.get("X-Linked-Etag") or "").strip('"').strip("W/")
+            if linked.startswith("sha256:") and len(linked) == 71:
+                linked = linked[7:]
+            if len(linked) == 64 and not info["sha256"]:
+                info["sha256"] = linked
         if not loc:
             break
         nxt = urllib.parse.urljoin(cur, loc)

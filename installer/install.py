@@ -143,7 +143,12 @@ class Installer:
                     self.log("ok", "готово: %s (%s)" % (os.path.basename(it["final_path"]), tasks.fmt_gb(n)))
             else:
                 os.makedirs(it["dest_path"], exist_ok=True)
-                fname = os.path.basename(urllib.parse.urlsplit(srcs[0]["url"]).path) or (iid + ".zip")
+                if it.get("asset"):
+                    fname = it["asset"]
+                elif it["src"] == "ghzip":
+                    fname = "%s-%s.zip" % (it["repo"].rsplit("/", 1)[-1], it["ref"][:8])
+                else:
+                    fname = os.path.basename(urllib.parse.urlsplit(srcs[0]["url"]).path) or (iid + ".zip")
                 arc = os.path.join(it["dest_path"], "_dl_" + fname)
                 n, new = tasks.download(srcs, arc, log=self.log, progress=self.progress, cancel=self.cancel)
                 self.downloaded += n if new else 0
