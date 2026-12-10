@@ -74,6 +74,11 @@ class Out:
         if sys.stdout is None and os.name == "nt":
             try:
                 if ctypes.windll.kernel32.AttachConsole(-1):        # консоль, из которой нас запустили
+                    ctypes.windll.kernel32.SetConsoleOutputCP(65001)  # UTF-8: иначе кириллица в консоли — каша
+                    try:
+                        ctypes.windll.kernel32.SetConsoleCP(65001)
+                    except Exception:
+                        pass
                     sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
                     sys.stderr = sys.stdout
             except Exception:
