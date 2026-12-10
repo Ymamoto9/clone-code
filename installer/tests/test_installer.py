@@ -95,6 +95,29 @@ class TiersAndHardware(unittest.TestCase):
         self.assertEqual(hwmod._nvidia_gen("NVIDIA RTX A4000"), 30)
         self.assertEqual(hwmod._nv_driver_from_reg("32.0.15.6140"), "561.40")
 
+    def test_frozen_exe_gets_stdlib_of_payload(self):
+        """klod/hardware.py едет в exe как данные: все её импорты должны быть явно импортированы
+        в installer.py (PyInstaller не видит импорты файлов из payload)."""
+        import ast
+        import re
+        hw = open(os.path.join(REPO, "klod", "hardware.py"), encoding="utf-8").read()
+        tree = ast.parse(hw)
+        mods = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                mods |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods.add(node.module.split(".")[0])
+        src = open(os.path.join(INSTALLER, "installer.py"), encoding="utf-8").read()
+        m = re.search(r"_STDLIB_FOR_PAYLOAD = (\([^)]*\))", src)
+        self.assertTrue(m, "в installer.py нет списка _STDLIB_FOR_PAYLOAD")
+        listed = set(ast.literal_eval(m.group(1)))
+        always = {"os", "sys", "re", "__future__"}
+        missing = sorted(mods - listed - always)
+        self.assertEqual(missing, [], "в klod/hardware.py появились импорты, которых нет в installer.py: %s" % missing)
+        for mod in listed:
+            self.assertIn("import %s" % mod, src, "модуль %s объявлен в списке, но не импортирован в installer.py" % mod)
+
     def test_detect_structure(self):
         hw = hwmod.detect()
         for k in ("os", "cpu", "ram_gb", "ram_gb_round", "gpus", "disks", "llama_backend", "comfy_variant", "tier_recommended"):

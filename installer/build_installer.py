@@ -103,6 +103,7 @@ def main():
     sep = ";" if os.name == "nt" else ":"
     cmd = [py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
            "--name", name, "--icon", os.path.join(REPO, "icon.ico"),
+           "--paths", REPO, "--hidden-import", "klod.hardware",     # чтобы stdlib-импорты klod/hardware.py попали в exe
            "--add-data", payload + sep + "payload",
            "--add-data", os.path.join(HERE, "catalog.json") + sep + ".",
            "--add-data", os.path.join(HERE, "bin") + sep + "bin",

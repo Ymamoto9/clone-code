@@ -15,12 +15,25 @@
 import ctypes
 import json
 import os
+import platform                                   # noqa: F401  см. _STDLIB_FOR_PAYLOAD
 import queue
+import shutil                                     # noqa: F401
+import subprocess                                 # noqa: F401
 import sys
 import threading
 import time
 import traceback
 import webbrowser
+
+try:
+    import winreg                                  # noqa: F401
+except ImportError:                                # не Windows
+    pass
+
+# Копия klod/hardware.py лежит в payload как данные: PyInstaller не разбирает её импорты,
+# поэтому стандартные модули, которые ей нужны, импортированы здесь явно — иначе в собранном
+# exe будет «ModuleNotFoundError: No module named 'platform'». Держать в согласии с klod/hardware.py.
+_STDLIB_FOR_PAYLOAD = ("ctypes", "platform", "shutil", "subprocess", "winreg")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
