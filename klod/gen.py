@@ -1480,6 +1480,14 @@ def validate(spec):
     if kind in ("t2i", "edit", "video") and len(prompt) < 3:
         raise GenError({"t2i": "Напиши, что нарисовать.", "edit": "Напиши, что изменить на фото.",
                         "video": "Напиши, что должно двигаться."}[kind])
+    photos = [p for p in (spec.get("photos") or []) if p]
+    if kind in ("edit", "color", "video") and not photos:
+        raise GenError({"edit": "Добавь фото, которое нужно поправить.", "color": "Добавь фото.",
+                        "video": "Нужен стартовый кадр — картинка, которую оживим."}[kind])
+    if kind == "collage" and not photos:
+        raise GenError("Добавь хотя бы одно фото.")
+    for p in photos:
+        _safe_photo(p)
     if kind in ("t2i", "edit") and not (kind == "edit" and spec.get("localHeal")):
         eng = engine_by_id(spec.get("engine") or "ideogram")
         cap = "t2i" if kind == "t2i" else "edit"
@@ -1493,14 +1501,6 @@ def validate(spec):
             raise GenError("Видео делает Wan 2.2, а её файлы не найдены: %s." % ", ".join(eng["missing"]))
     if kind == "collage" and (spec.get("collage") or {}).get("style") == "ai" and not engine_by_id("ideogram")["available"]:
         raise GenError("Фон нейросетью рисует Ideogram 4.6, а её файлы не найдены. Выбери готовый стиль.")
-    photos = [p for p in (spec.get("photos") or []) if p]
-    if kind in ("edit", "color", "video") and not photos:
-        raise GenError({"edit": "Добавь фото, которое нужно поправить.", "color": "Добавь фото.",
-                        "video": "Нужен стартовый кадр — картинка, которую оживим."}[kind])
-    if kind == "collage" and not photos:
-        raise GenError("Добавь хотя бы одно фото.")
-    for p in photos:
-        _safe_photo(p)
     return spec
 
 
