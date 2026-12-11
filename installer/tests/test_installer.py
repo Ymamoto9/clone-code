@@ -342,6 +342,27 @@ class Plans(unittest.TestCase):
         for mid in msel:
             self.assertNotEqual(core.model_status(mid, fake_hw(8, 0, gpu=""))[0], "blocked")
 
+    def test_ready_setups_and_unsupported_pc(self):
+        self.assertEqual(core.recommended_setup(fake_hw(4, 0, gpu="")), "minimum")
+        self.assertEqual(core.recommended_setup(fake_hw(16, 0, gpu="")), "office")
+        self.assertEqual(core.recommended_setup(fake_hw(16, 8)), "mainstream")
+        self.assertEqual(core.recommended_setup(fake_hw(32, 8)), "creator")
+        self.assertEqual(core.recommended_setup(fake_hw(64, 16)), "studio")
+        for setup in core.SETUPS:
+            self.assertTrue(setup["models"])
+            self.assertGreater(core.setup_status(setup["id"], fake_hw(96, 24))["models_gb"], 0)
+        weak = fake_hw(2, 0, gpu="")
+        self.assertIn("Обновите компьютер", core.unsupported_reason(weak))
+        self.assertFalse(core.setup_status("minimum", weak)["available"])
+        with self.assertRaisesRegex(ValueError, "Обновите компьютер"):
+            core.build_plan(opts(models={"lfm3_17b"}), weak)
+        pentium = fake_hw(4, 0, gpu="")
+        pentium["cpu"]["name"] = "Intel(R) Pentium(R) CPU N4200"
+        self.assertIn("не потянет", core.unsupported_reason(pentium))
+        self.assertIn("ниже минимума", hwmod.potential(pentium)["head"])
+        with self.assertRaisesRegex(ValueError, "не потянет"):
+            core.build_plan(opts(models={"lfm3_17b"}), pentium)
+
     def test_path_problems_and_disk_fit(self):
         plan = core.build_plan(opts(), fake_hw())
         self.assertTrue(core.path_problems("install_dir", "C:\\", plan))

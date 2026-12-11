@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Инструменты агента: файлы, команды, ComfyUI (картинки/видео), VLM-зрение."""
-import ast, base64, fnmatch, glob, hashlib, html as html_mod, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import ast, base64, contextlib, fnmatch, glob, hashlib, html as html_mod, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from .config import cfg, features as _features
 from . import server as srv
 from . import projects
@@ -560,6 +560,71 @@ def _comfy_stat():
 
 _comfy_proc = None   # Popen ComfyUI, если подняли мы
 
+
+def _comfy_pids(exe=None):
+    exe = exe or cfg("comfy_python")
+    if os.name != "nt" or not exe:
+        return []
+    script = (
+        "$exe = [IO.Path]::GetFullPath($env:KLOD_COMFY_EXE); "
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "$_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath) -ieq $exe -and "
+        "$_.CommandLine -match 'ComfyUI[\\\\/]main\\.py' "
+        "} | Select-Object -ExpandProperty ProcessId")
+    try:
+        out = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, timeout=15, env=dict(os.environ, KLOD_COMFY_EXE=os.path.normpath(exe)),
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).stdout
+    except Exception:
+        return []
+    pids = []
+    for line in (out or b"").decode("ascii", "ignore").splitlines():
+        line = line.strip()
+        if line.isdigit() and int(line) != os.getpid():
+            pids.append(int(line))
+    return pids
+
+
+@contextlib.contextmanager
+def _comfy_start_lock(should_stop=None):
+    path = os.path.join(cfg("workdir"), "comfyui.start.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "a+b")
+    try:
+        f.seek(0)
+        if not f.read(1):
+            f.write(b"\0")
+            f.flush()
+        while True:
+            try:
+                f.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if _stop_now(should_stop):
+                    raise Stopped()
+                time.sleep(0.1)
+        yield
+    finally:
+        try:
+            f.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        f.close()
+
+
 def _ensure_comfy(timeout_s=None, should_stop=None):
     """ComfyUI жив? Если нет — поднимаем сами (cfg comfy_python + comfy_dir) и ждём /system_stats.
     should_stop: Стоп во время ожидания старта — Stopped."""
@@ -569,26 +634,32 @@ def _ensure_comfy(timeout_s=None, should_stop=None):
     if not exe or not cdir or not os.path.isfile(exe) or not os.path.isdir(cdir):
         return False
     global _comfy_proc
-    if _comfy_proc is None or _comfy_proc.poll() is not None:
-        logf = open(os.path.join(cfg("workdir"), "comfyui.log"), "ab")
-        try:
-            _comfy_proc = subprocess.Popen(
-                [exe, "-s", "ComfyUI\\main.py" if os.name == "nt" else "ComfyUI/main.py", "--windows-standalone-build"],
-                cwd=cdir, stdout=logf, stderr=subprocess.STDOUT,
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
-        except Exception as e:
-            return False
-        finally:
-            logf.close()
     t0 = time.time()
     limit = timeout_s or cfg("comfy_start_timeout", 240)
     while time.time() - t0 < limit:
         if _comfy_stat():
             return True
-        if _comfy_proc.poll() is not None:
-            return False
         if _stop_now(should_stop):
             raise Stopped()
+        with _comfy_start_lock(should_stop):
+            if _comfy_stat():
+                return True
+            if _comfy_proc is None or _comfy_proc.poll() is not None:
+                if _comfy_pids(exe):
+                    _comfy_proc = None
+                else:
+                    logf = open(os.path.join(cfg("workdir"), "comfyui.log"), "ab")
+                    try:
+                        _comfy_proc = subprocess.Popen(
+                            [exe, "-s", "ComfyUI\\main.py" if os.name == "nt" else "ComfyUI/main.py", "--windows-standalone-build"],
+                            cwd=cdir, stdout=logf, stderr=subprocess.STDOUT,
+                            creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0)
+                    except Exception:
+                        return False
+                    finally:
+                        logf.close()
+        if _comfy_proc is not None and _comfy_proc.poll() is not None:
+            return False
         time.sleep(3)
     return False
 

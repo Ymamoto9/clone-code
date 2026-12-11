@@ -7,7 +7,7 @@
 
 Хранение: <папка работ>/gen/prompt_templates.json — переживает обновления программы.
 В шаблоне: kind (для какой вкладке), prompt, negative, engine, opts (размер/шаги/…),
-batch (настройки пакета, если шаблон для «Пакета»), счётчик применений и превью.
+batch (настройки пакета, если шаблон для «Пакета»), признак adult, счётчик применений и превью.
 
 HTTP — под /api/gen/x/prompts/... (диспетчер klod.genext).
 """
@@ -70,16 +70,19 @@ def _clean(body, old=None):
             "engine": (str(body.get("engine") or "").strip() or None),
             "opts": body.get("opts") if isinstance(body.get("opts"), dict) else {},
             "batch": body.get("batch") if isinstance(body.get("batch"), dict) else None,
+            "adult": bool(body.get("adult", old.get("adult", False))),
             "created": old.get("created") or time.time(), "updated": time.time(),
             "used": old.get("used") or 0, "last": old.get("last") or 0, "thumb": old.get("thumb")}
 
 
-def listing(kind=None):
+def listing(kind=None, adult=None):
     lst = _load()
     out = [dict(x, kind_title=KINDS.get(x.get("kind"), "Картинка по описанию")) for x in lst]
     out.sort(key=lambda x: x.get("updated") or 0, reverse=True)
     if kind:
         out = [x for x in out if x.get("kind") == kind]
+    if adult is not None:
+        out = [x for x in out if bool(x.get("adult")) == bool(adult)]
     for x in out:
         x["thumb_url"] = gen._file_url(x["thumb"]) if x.get("thumb") and os.path.isfile(x["thumb"]) else None
     return out
@@ -143,7 +146,9 @@ def handle_get(h, path, parsed):
     if act == "list":
         import urllib.parse
         q = urllib.parse.parse_qs(parsed.query)
-        return h._json({"ok": True, "list": listing((q.get("kind") or [None])[0])})
+        adult = (q.get("adult") or [None])[0]
+        return h._json({"ok": True, "list": listing((q.get("kind") or [None])[0],
+                                                    None if adult is None else adult in ("1", "true"))})
     return None
 
 

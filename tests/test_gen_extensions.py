@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -30,6 +31,7 @@ def file_md5(path):
 
 from PIL import Image  # noqa: E402
 from klod import gen, genbatch, genmodels, genprompts, gentemplates, webui  # noqa: E402
+from klod import genready, updater, windialogs  # noqa: E402
 
 
 class GenExtensionsTest(unittest.TestCase):
@@ -115,6 +117,32 @@ class GenExtensionsTest(unittest.TestCase):
         self.assertTrue(any(x["rel"] == "nested" for x in meta["items"]))
         skipped = genbatch.scan({"kind": "edit", "source": {"folder": self.src, "recursive": False}})
         self.assertEqual(skipped["n"], 2)
+        prompts = genbatch.scan({"kind": "t2i", "prompt": "кот на окне\n\nкомикс с роботом", "variants": 3})
+        self.assertEqual((prompts["n"], prompts["est"]["units"]), (2, 6))
+        self.assertEqual(prompts["items"][1]["prompt"], "комикс с роботом")
+        self.assertEqual(prompts["items"][0]["type"], "prompt")
+
+    def test_01b_t2i_unit_uses_line_prompt_and_saves_image(self):
+        generated = os.path.join(self.tmp, "generated.png")
+        Image.new("RGB", (64, 64), (20, 180, 90)).save(generated)
+        engine = {"id": "fake", "name": "Fake", "family": "sdxl", "ckpt": "fake.safetensors", "multiple": 16, "max_mp": 1.1,
+                  "default_mp": 0.8, "default_negative": "bad", "steps": 20, "cfg": 5.5, "magic": False}
+        spec = {"kind": "t2i", "engine": "fake", "ratio": "1:1", "mp": 0.1, "negative": "", "steps": None, "variants": 1,
+                "magic": False, "seed": 7, "output": {"format": "png", "quality": 95, "overwrite": False}}
+        batch = {"id": "t2itest", "spec": spec, "items": [{"i": 0}]}
+        item = {"i": 0, "stem": "prompt_001", "ext": "", "rel": "", "prompt": "отдельный промпт"}
+        out = os.path.join(self.tmp, "t2i", "result.png")
+        batch["out_dir"] = os.path.dirname(out)
+        with mock.patch.object(gen, "engine_by_id", return_value=engine), \
+                mock.patch.object(gen, "_unload_other_family", return_value=None), \
+                mock.patch.object(gen, "submit_and_wait", return_value=([{"filename": "generated.png", "subfolder": ""}], None)) as submit, \
+                mock.patch.object(genbatch, "cfg", side_effect=lambda key, default=None: self.tmp if key == "comfy_output" else default), \
+                mock.patch.object(genbatch, "_target", return_value=out):
+            result = genbatch._unit(batch, item, {"id": "job"}, 1)
+        self.assertEqual(result, out)
+        self.assertTrue(os.path.isfile(out))
+        graph = submit.call_args.args[0]
+        self.assertEqual(graph["4"]["inputs"]["text"], "отдельный промпт")
 
     def test_02_real_color_batch_and_history(self):
         out = os.path.join(self.tmp, "output")
@@ -148,6 +176,26 @@ class GenExtensionsTest(unittest.TestCase):
         genbatch.remove(bid)
         self.assertIsNone(genbatch._load(bid))
 
+    def test_02b_real_collage_batch(self):
+        out = os.path.join(self.tmp, "collages")
+        bid = genbatch.start({"kind": "collage", "source": {"folder": self.src, "recursive": True},
+                              "collage": {"layout": "grid", "style": "mint", "format": "sq", "font": "segoe",
+                                          "title": "{имя}", "subtitle": "Проверка"},
+                              "output": {"mode": "custom", "folder": out, "format": "jpg"}})
+        for _ in range(200):
+            view = genbatch.view(bid)
+            if view["state"] in ("done", "paused", "stopped", "error"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(view["state"], "done", view)
+        self.assertEqual(view["stats"]["ok"], 3, view)
+        batch = genbatch._load(bid)
+        paths = [p for item in batch["items"] for p in item["out"]]
+        self.assertTrue(all(os.path.isfile(p) for p in paths))
+        with Image.open(paths[0]) as im:
+            self.assertEqual(im.size, (2400, 2400))
+            self.assertEqual(im.format, "JPEG")
+
     def test_03_prompt_crud(self):
         t = genprompts.save({"name": "  Портрет ", "kind": "edit", "prompt": "Тёплый свет", "negative": "размытие",
                              "engine": "animagine", "opts": {"seed": 42, "denoise": 0.6}})
@@ -174,6 +222,15 @@ class GenExtensionsTest(unittest.TestCase):
         self.assertEqual(missing_sources, [])
         with self.assertRaises(gen.GenError):
             genmodels.start("unknown/model.safetensors")
+        edit_ids = {g["id"] for g in genmodels.catalog("edit")["groups"]}
+        self.assertTrue(edit_ids)
+        self.assertNotIn("wan", edit_ids)
+        self.assertNotIn("upscale", edit_ids)
+        self.assertTrue(all("edit" in g["caps"] for g in genmodels.catalog("edit")["groups"]))
+        self.assertEqual({g["id"] for g in genmodels.catalog("video")["groups"]}, {"wan"})
+        self.assertEqual({g["id"] for g in genmodels.catalog("upscale")["groups"]}, {"upscale"})
+        with self.assertRaises(gen.GenError):
+            genmodels.catalog("unknown")
 
     def test_05_comfy_templates_and_negative_probe_cache(self):
         data = gentemplates.listing()
@@ -209,6 +266,38 @@ class GenExtensionsTest(unittest.TestCase):
         self.assertIsNone(gentemplates._node_names())
         self.assertEqual(calls[0], 1, "выключенный ComfyUI тоже кэшируется, без сотен повторных проб")
 
+    def test_05b_ready_prompts_dialogs_and_updater(self):
+        regular = genready.listing(adult=False)
+        adult = genready.listing(adult=True)
+        self.assertGreaterEqual(regular["total"], 20)
+        self.assertFalse(any(x["adult"] for x in regular["items"]))
+        self.assertTrue(any(x["adult"] for x in adult["items"]))
+        self.assertTrue(all(x["prompt"] for x in adult["items"]))
+        self.assertTrue(genready.preview("anime-sunset").startswith(b"<svg"))
+        self.assertIsNone(genready.preview("missing"))
+        cats = {x["id"] for x in adult["categories"]}
+        self.assertTrue({"trends", "cartoons", "anime", "solo", "adult"} <= cats)
+
+        completed = mock.Mock(returncode=0, stdout="D:\\Фото\\Свадьба\n", stderr="")
+        with mock.patch.object(windialogs.subprocess, "run", return_value=completed) as run, \
+                mock.patch.object(windialogs.os.path, "isdir", return_value=True):
+            self.assertEqual(windialogs.pick_folder("D:\\Фото"), "D:\\Фото\\Свадьба")
+        script = run.call_args.args[0][-1]
+        self.assertIn("$owner.TopMost = $true", script)
+        self.assertIn("$d.ShowDialog($owner)", script)
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        self.assertIn("UTF8Encoding", script)
+
+        updater.CACHE.update(at=0, data=None)
+        with mock.patch.object(updater, "_request", return_value=b'APP_VERSION = "99.0.0"\n'):
+            info = updater.check(force=True)
+        self.assertTrue(info["available"])
+        self.assertEqual(info["latest"], "99.0.0")
+        with mock.patch.object(updater, "_request", return_value=b'APP_VERSION = "0.1.0"\n'):
+            older = updater.check(force=True)
+        self.assertFalse(older["available"])
+        self.assertTrue(older["newer_local"])
+
     def test_06_http_extensions_and_static_ui(self):
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
@@ -242,9 +331,16 @@ class GenExtensionsTest(unittest.TestCase):
         self.assertEqual(post("/api/gen/x/prompts/rename", {"id": tid, "name": "HTTP 2"})["tpl"]["name"], "HTTP 2")
         self.assertTrue(post("/api/gen/x/prompts/delete", {"id": tid})["ok"])
         self.assertTrue(get("/api/gen/x/models/catalog")["groups"])
+        self.assertNotIn("wan", {g["id"] for g in get("/api/gen/x/models/catalog?cap=edit")["groups"]})
         self.assertTrue(get("/api/gen/x/templates/list")["ok"])
+        ready = get("/api/gen/x/ready/list?adult=1")
+        self.assertTrue(ready["ok"] and ready["items"])
+        with urllib.request.urlopen(base + "/api/gen/x/ready/preview?id=anime-sunset", timeout=20) as r:
+            self.assertEqual(r.headers.get_content_type(), "image/svg+xml")
+            self.assertTrue(r.read().startswith(b"<svg"))
         with urllib.request.urlopen(base + "/", timeout=20) as r:
             html = r.read().decode("utf-8")
+        self.assertIn('id="gen-adult-global"', html)
         self.assertIn('/gen_ext.js', html)
         self.assertIn('/gen_ext.css', html)
         with urllib.request.urlopen(base + "/gen_ext.js", timeout=20) as r:
@@ -256,6 +352,8 @@ class GenExtensionsTest(unittest.TestCase):
         self.assertNotIn("Готовые примеры", base_js)
         self.assertNotIn("Готовые рецепты", base_js)
         self.assertIn("Негативный промпт", base_js)
+        self.assertNotIn('{ id: "batch",', base_js)
+        self.assertIn("GenExt.batchButton", base_js)
         self.assertIn("Работа модели — можно повторить", base_js)
         self.assertIn("Промпт и настройки этой работы", base_js)
 

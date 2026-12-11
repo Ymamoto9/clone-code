@@ -1,6 +1,18 @@
-/* Расширения студии: пакет, шаблоны, загрузчик моделей */
+/* Расширения студии: пакет, шаблоны, Civitai 18+, загрузчик моделей */
 
 .gx-add-model { grid-column: 1 / -1; justify-self: start; }
+.gx-adult-empty { grid-column: 1 / -1; }
+.gx-adult-bar { max-width: 46rem; margin: 0 auto 12px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.gx-adult-bar.on { border-color: #b35a78; background: rgba(179,90,120,.08); }
+.gx-adult-toggle { min-width: auto; white-space: nowrap; }
+.gx-adult-toggle input { accent-color: #b35a78; }
+#gen-adult-global { margin-left: auto; padding: 5px 9px; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); }
+#gen-adult-global.on { color: #e7a2b8; border-color: #b35a78; background: rgba(179,90,120,.08); }
+.gx-cv-modes { max-width: 60rem; margin: 0 auto 10px; }
+.gx-cv-models { max-width: 60rem; margin: 0 auto; }
+.gx-cv-works { max-width: 60rem; }
+.gx-cv-no-preview { min-height: 100px; display: flex; align-items: center; justify-content: center; font-size: 2rem; }
+.gx-cv-detail-media { display: block; max-width: 100%; max-height: 55vh; margin: 0 auto; border-radius: 10px; object-fit: contain; background: #000; }
 .model-work {
   grid-column: 1 / -1; display: grid; grid-template-columns: 88px 1fr; gap: 12px; align-items: center;
   padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-2); color: var(--text);
@@ -25,6 +37,9 @@
 .gx-path-row .gt { flex: 1; min-width: 0; }
 .gx-path-row .btn-sm { flex-shrink: 0; }
 .gx-batch-kinds .chip { border-radius: 9px; }
+.gx-batch-launch { max-width: 46rem; margin: 14px auto; padding: 12px; border: 1px dashed var(--border); border-radius: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: .75rem; }
+.gx-batch-head { max-width: 46rem; margin: 0 auto 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.gx-prompt-sample { min-height: 90px; padding: 8px; color: var(--muted); font-size: .6875rem; overflow: hidden; }
 .gx-scan-line { color: var(--ok); font-size: .75rem; }
 .gx-night-actions { margin-top: 5px; }
 .gx-error-x { float: right; border: 0; background: none; color: inherit; cursor: pointer; }
@@ -86,6 +101,7 @@
 .gx-lib-stats b { color: var(--ok); }
 .gx-template-prompt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font: .75rem/1.45 monospace; }
 .gx-detail-status { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; color: var(--muted); font-size: .75rem; }
+.gx-ready-detail-img { display: block; width: 100%; max-height: 45vh; object-fit: contain; border-radius: 10px; background: #090909; }
 
 .gx-mine-head { max-width: 56rem; margin: 0 auto 12px; }
 .gx-my-list { display: flex; flex-direction: column; gap: 9px; max-width: 56rem; margin: 0 auto; }

@@ -6,13 +6,15 @@
   genmodels     models/...     «＋ Добавить модель»: каталог и докачка с докачиванием
   gentemplates  templates/...  вкладка «Шаблоны ComfyUI»
   genprompts    prompts/...    «Мои шаблоны» — именные шаблоны промптов
+  gencivitai    civitai/...    обычный и взрослый Civitai: модели, работы и установка
+  genready      ready/...      встроенные готовые промпты по категориям
 """
 import json
 
 
 def _mods():
-    from . import genbatch, genmodels, gentemplates, genprompts
-    return (genbatch, genmodels, gentemplates, genprompts)
+    from . import genbatch, genmodels, gentemplates, genprompts, gencivitai, genready
+    return (genbatch, genmodels, gentemplates, genprompts, gencivitai, genready)
 
 
 def _owns(mod, path):

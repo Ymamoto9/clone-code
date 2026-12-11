@@ -28,6 +28,16 @@ jobs:
         run: |
           node --check web/app.js
           node --check web/gen.js
+          node --check web/gen_ext.js
+
+      - name: Студия — Civitai (без сети)
+        run: .venv/Scripts/python.exe -m unittest tests.test_civitai -v
+
+      - name: Студия — пакеты, фильтры и расширения (без сети)
+        run: .venv/Scripts/python.exe -m unittest tests.test_gen_extensions -v
+
+      - name: Студия — графы, редактор и HTTP
+        run: .venv/Scripts/python.exe tests/test_gen_mode.py
 
       - name: Установщик — проверка железа и планов (selftest)
         run: .venv/Scripts/python.exe installer/installer.py --selftest

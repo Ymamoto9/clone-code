@@ -30,7 +30,8 @@ Endpoints:
   /api/gen/...        — режим «Генерация» (klod.gen): status, schema, gallery, job, preview;
                         POST start|restart|run|stop|upload|open|delete (без агента и без больших LLM)
   /api/gen/x/...      — расширения студии (klod.genext): batch/ (пакетная обработка папки),
-                        models/ (докачка моделей), templates/ (шаблоны ComfyUI), prompts/ (мои шаблоны)
+                        models/ (докачка моделей), templates/ (шаблоны ComfyUI), prompts/ (мои шаблоны),
+                        civitai/ (взрослый каталог моделей, работ и импорт промптов)
 """
 import json, os, queue, re, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -92,35 +93,9 @@ def set_autonomy(mode):
     return True, AUTONOMY_MODES[mode]
 
 def pick_folder(start=""):
-    """Системный диалог Windows «выбор папки» (проводник с кнопкой «Новая папка»).
-    Нативное окно pywebview — его модальный диалог; браузерный режим — отдельный
-    процесс PowerShell с WinForms-диалогом. Возвращает путь или ''."""
-    try:
-        import webview
-        wins = [w for w in getattr(webview, "windows", []) if w]
-        if wins:
-            res = wins[0].create_file_dialog(webview.FOLDER_DIALOG, folder=start or None)
-            if res:
-                return res[0] if isinstance(res, (list, tuple)) else str(res)
-            return ""
-    except Exception:
-        pass
-    ps = ("Add-Type -AssemblyName System.Windows.Forms;"
-          "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
-          "$d.Description = 'Выбери папку нового проекта';"
-          + ("$d.SelectedPath = '%s';" % start.replace("'", "''") if start else "")
-          + "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }")
-    try:
-        import subprocess
-        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                           capture_output=True, text=True, errors="replace", timeout=1200,
-                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
-        if lines and os.path.isdir(lines[-1]):
-            return lines[-1]
-    except Exception:
-        pass
-    return ""
+    """Системный диалог выбора папки поверх приложения; пути передаются в UTF-8."""
+    from . import windialogs
+    return windialogs.pick_folder(start)
 
 def custom_models():
     """Свои GGUF-модели из config.json: {имя: путь}."""
@@ -428,6 +403,9 @@ class Handler(BaseHTTPRequestHandler):
                   "json": "application/json"}.get(ext, "application/octet-stream")
             with open(fp, "rb") as f:
                 self._send(200, f.read(), ct)
+        elif path == "/api/update/status":
+            from . import updater
+            return updater.handle_get(self, path)
         elif path == "/api/state":
             with _state_lock:
                 busy = _state["busy"]
@@ -497,6 +475,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/gen/"):
             from . import gen
             return gen.handle_post(self)
+        if self.path == "/api/update/start":
+            from . import updater
+            return updater.handle_post(self, self.path)
         if self.path == "/api/send":
             with _state_lock:
                 if _state["busy"]:
@@ -829,14 +810,16 @@ def _apply_window_icon(icon_path, timeout=15.0):
             time.sleep(0.2)
     if not hwnd:
         return
-    IMAGE_ICON, LR_LOADFROMFILE, LR_DEFAULTSIZE = 1, 0x10, 0x40
+    IMAGE_ICON, LR_LOADFROMFILE = 1, 0x10
     WM_SETICON, ICON_SMALL, ICON_BIG = 0x80, 0, 1
-    hicon = user32.LoadImageW(None, icon_path, IMAGE_ICON, 0, 0,
-                              LR_LOADFROMFILE | LR_DEFAULTSIZE)
-    if not hicon:
-        return
-    user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon)
-    user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon)
+    user32.LoadImageW.restype = ctypes.c_void_p
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    small = user32.LoadImageW(None, icon_path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+    big = user32.LoadImageW(None, icon_path, IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+    if small:
+        user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small)
+    if big:
+        user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, big)
 
 def _start_extensions():
     """Отложенный старт расширений студии: продолжить ночной пакет, который прервал
@@ -857,6 +840,12 @@ def run_server(port=8765):
 
 def main():
     import os, threading, webbrowser
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CloneCode.App")
+        except Exception:
+            pass
     # WebView2 (нативное окно) по умолчанию режет getUserMedia: разрешение никто
     # не аппрувит. Этот chromium-свитч автодаёт микрофон только нашему локальному
     # окну; в браузере всё решается обычным запросом доступа к localhost.

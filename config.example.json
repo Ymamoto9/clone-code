@@ -37,6 +37,7 @@
   "comfy_dir": "models\\ComfyUI\\ComfyUI_windows_portable",
   "comfy_start_timeout": 240,
   "gen_free_vram": true,
+  "civitai_api": "https://civitai.red",
   "telegram_proxy": "",
   "ffmpeg": "",
   "features": {

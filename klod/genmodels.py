@@ -4,6 +4,8 @@
 
 Каталог описывает ФАЙЛЫ движков из klod.gen.ENGINES: «подпапка/файл» в ComfyUI/models ->
 репозиторий Hugging Face. Сами движки (что умеет модель, как строится граф) живут в klod.gen.
+gencivitai может регистрировать внешние SafeTensor с размером и SHA256; они используют тот же загрузчик,
+но Hugging Face-токен к ним не применяется.
 
 Загрузка: по одной за раз (очередь), во временный файл <имя>.part, с HTTP Range при возобновлении.
 Токен Hugging Face (для закрытых репозиториев — Ideogram) читается из ~/.cache/huggingface/token
@@ -30,6 +32,7 @@ from . import gen
 GB = 1024.0 ** 3
 ML = threading.RLock()
 TASKS = OrderedDict()        # key ("подпапка/файл") -> состояние загрузки
+EXTERNAL = {}                # нормализованные внешние файлы (например, версии Civitai)
 PUMP = [False]
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -132,13 +135,33 @@ def _page(s):
     return "https://huggingface.co/" + s[0]
 
 
+def register_external(data):
+    """Зарегистрировать нормализованный SafeTensor из доверенного каталога расширения."""
+    rel = str((data or {}).get("rel") or "").replace("\\", "/")
+    if not re.match(r"^checkpoints/[^/]+\.safetensors$", rel, re.I):
+        raise gen.GenError("Внешний каталог передал небезопасный путь к модели.")
+    if not str(data.get("url") or "").startswith("https://"):
+        raise gen.GenError("Внешний каталог передал небезопасную ссылку.")
+    EXTERNAL[_key(rel)] = dict(data, rel=rel, auth=False)
+
+
 def item(rel):
     """Описание одного файла модели: где лежит, установлен ли, идёт ли загрузка."""
+    k = _key(rel)
+    external = EXTERNAL.get(k)
+    if external:
+        rel = external["rel"]
+        path = os.path.join(gen.models_dir(), *rel.split("/"))
+        with ML:
+            t = TASKS.get(k)
+            t = dict(t) if t else None
+        installed = os.path.isfile(path)
+        size = os.path.getsize(path) if installed else (external.get("size") or 0)
+        return dict(external, key=k, path=path, installed=installed, size=size, dl=t)
     s = _src(rel)
     if not s:
         raise gen.GenError("Для файла %s нет ссылки на скачивание — положи его в папку моделей вручную." % rel)
     path = os.path.join(gen.models_dir(), *rel.replace("\\", "/").split("/"))
-    k = _key(rel)
     with ML:
         t = TASKS.get(k)
         t = dict(t) if t else None
@@ -171,7 +194,10 @@ def _group_files(gid):
 
 
 def _sha_expected(it):
-    """Контрольная сумма из каталога установщика (если репозиторий под рукой) — по совпадению ссылки."""
+    """Контрольная сумма внешнего файла либо каталога установщика."""
+    sha = str(it.get("sha256") or "")
+    if re.match(r"^[0-9a-f]{64}$", sha, re.I):
+        return sha.lower()
     try:
         p = os.path.join(ROOT, "installer", "catalog.json")
         if not os.path.isfile(p):
@@ -263,7 +289,10 @@ def _fit(g, hw, need_bytes, disk_free):
     return {"level": level, "text": " · ".join(notes)}
 
 
-def catalog():
+def catalog(cap=""):
+    cap = str(cap or "").strip()
+    if cap and cap not in ("t2i", "edit", "video", "upscale"):
+        raise gen.GenError("Неизвестный режим каталога моделей: %s" % cap)
     hw = hardware()
     md = gen.models_dir()
     try:
@@ -301,7 +330,9 @@ def catalog():
                        fit=_fit(g, hw, sum(x["size"] or 0 for x in missing), disk_free),
                        page=items[0]["page"], license=[x["license"] for x in items],
                        downloading=any(x["dl"] and x["dl"]["state"] in ("downloading", "queued") for x in items)))
-    return {"ok": True, "groups": groups, "dir": md, "hw": hw,
+    if cap:
+        groups = [g for g in groups if (g["id"] == "upscale" if cap == "upscale" else cap in g["caps"])]
+    return {"ok": True, "groups": groups, "cap": cap, "dir": md, "hw": hw,
             "disk_free": disk_free, "token": bool(hf_token()),
             "comfy_running": gen.comfy_alive()}
 
@@ -372,7 +403,7 @@ def _download(t, it):
     os.makedirs(os.path.dirname(it["path"]), exist_ok=True)
     url = it["url"]
     headers = {"User-Agent": "CloneCode-gen/1.0"}
-    token = t.get("token") or hf_token()
+    token = (t.get("token") or hf_token()) if it.get("auth", True) else ""
     if token:
         headers["Authorization"] = "Bearer " + token
     opener = urllib.request.build_opener(_RedirectNoAuth)
@@ -439,7 +470,8 @@ def _download(t, it):
                 pass
             if e.code in (401, 403):
                 t["state"] = "error"
-                t["error"] = ("Доступ закрыт (%d): это закрытый репозиторий. Получи бесплатный токен на "
+                t["error"] = ("Доступ закрыт (%d): скачай файл со страницы модели вручную." % e.code) if not it.get("auth", True) else (
+                              "Доступ закрыт (%d): это закрытый репозиторий. Получи бесплатный токен на "
                               "huggingface.co/settings/tokens (и согласись с лицензией на странице модели), "
                               "вставь его в поле ниже и нажми «Скачать» ещё раз." % e.code)
                 return
@@ -526,6 +558,7 @@ def _pump():
 
 def start(key, token=""):
     it = item(key)
+    key = it["key"]
     if it["installed"]:
         return {"ok": True, "msg": "уже установлена"}
     with ML:
@@ -586,7 +619,8 @@ def handle_get(h, path, parsed):
         return None
     act = sub[len("models/"):]
     if act == "catalog":
-        return h._json(catalog())
+        q = urllib.parse.parse_qs(parsed.query)
+        return h._json(catalog((q.get("cap") or [""])[0]))
     if act == "status":
         return h._json(status())
     return None

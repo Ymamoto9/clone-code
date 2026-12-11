@@ -23,7 +23,7 @@ body.gen-mode #gen-view { display: flex; }
 .gen-tab { border: 1px solid var(--border); background: var(--card); color: var(--muted); border-radius: 10px; padding: 7px 14px; font: inherit; font-size: 0.8125rem; cursor: pointer; white-space: nowrap; }
 .gen-tab:hover { color: var(--text); border-color: var(--muted); }
 .gen-tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-#gen-comfy-wrap { position: relative; }
+#gen-comfy-wrap { position: relative; display: flex; align-items: center; gap: 7px; }
 #gen-comfy { cursor: pointer; user-select: none; max-width: 20rem; }
 #gen-comfy.ok { color: var(--ok); border-color: var(--ok); }
 #gen-comfy.busy { color: var(--warn); border-color: var(--warn); }
@@ -36,6 +36,15 @@ body.gen-mode #gen-view { display: flex; }
 #gen-comfy-menu button { text-align: left; background: none; border: none; color: var(--text); padding: 7px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 0.75rem; }
 #gen-comfy-menu button:hover { background: var(--card-2); }
 #gen-comfy-menu .gm-note { color: var(--muted); font-size: 0.6875rem; padding: 5px 10px; line-height: 1.4; }
+.gen-log-overlay { position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0,0,0,.68); }
+.gen-log-window { width: min(1000px, 92vw); height: min(720px, 82vh); display: flex; flex-direction: column; overflow: hidden; background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 20px 70px rgba(0,0,0,.65); }
+.gen-log-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.gen-log-head b, .gen-log-head small { display: block; }
+.gen-log-head small { color: var(--muted); margin-top: 3px; }
+.gen-log-close { border: none; background: none; color: var(--muted); font: inherit; font-size: 1rem; cursor: pointer; padding: 5px 8px; }
+.gen-log-close:hover { color: var(--text); }
+#gen-comfy-log-text { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 16px; background: #090b0c; color: #c9d1d9; font: 0.75rem/1.5 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.gen-log-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; color: var(--muted); font-size: 0.6875rem; border-top: 1px solid var(--border); }
 
 /* ---------- тело: наставник | конструктор | результат ---------- */
 .gen-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(380px, 5fr) minmax(340px, 4fr); }
@@ -197,6 +206,30 @@ details.gb-more-settings .gb-body { margin-top: 10px; }
 .cmp .lbl { position: absolute; top: 8px; background: rgba(0,0,0,.55); color: #fff; font-size: 0.625rem; padding: 2px 7px; border-radius: 6px; pointer-events: none; }
 .cmp .lbl.b { left: 8px; } .cmp .lbl.a { right: 8px; }
 .cmp .line { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 4px rgba(0,0,0,.6); pointer-events: none; }
+
+/* ---------- большой исходник, маска и встроенный zoom ---------- */
+.edit-mask-editor { display: flex; flex-direction: column; gap: 9px; }
+.edit-source-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: .75rem; }
+.edit-source-title b { color: var(--text); font-size: .875rem; }
+.edit-mask-tools { gap: 5px; }
+.edit-mask-size { display: grid; grid-template-columns: auto minmax(80px, 1fr) 2.5rem auto; }
+.edit-mask-size input { width: 100%; accent-color: var(--accent); }
+.edit-mask-stage { position: relative; display: inline-block; align-self: center; max-width: 100%; line-height: 0; background: #080808; border-radius: 10px; overflow: hidden; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+.edit-mask-image { display: block; width: auto; height: auto; max-width: 100%; max-height: 52vh; object-fit: contain; user-select: none; }
+.edit-mask-canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .42; cursor: crosshair; touch-action: none; }
+.edit-preview-actions { justify-content: center; }
+.gen-zoom-overlay { position: fixed; inset: 0; z-index: 500; display: flex; padding: 18px; background: rgba(0,0,0,.86); }
+.gen-zoom-window { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: #090909; box-shadow: 0 25px 90px rgba(0,0,0,.7); }
+.gen-zoom-toolbar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 10px 12px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border); }
+.gen-zoom-toolbar > b { max-width: 32vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8125rem; }
+.gen-zoom-toolbar .spacer { flex: 1; }
+.gen-zoom-value { min-width: 3.5rem; text-align: center; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.gen-zoom-scroll { flex: 1; min-height: 0; overflow: auto; cursor: grab; overscroll-behavior: contain; }
+.gen-zoom-scroll.panning { cursor: grabbing; }
+.gen-zoom-stage { min-width: 100%; min-height: 100%; width: max-content; height: max-content; display: flex; align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; }
+.gen-zoom-image { display: block; flex: none; max-width: none; max-height: none; user-select: none; box-shadow: 0 8px 45px rgba(0,0,0,.6); }
+.gen-gallery.collapsed { padding-bottom: 6px; }
+.gen-gallery.collapsed #gen-gallery-list { display: none; }
 
 /* ---------- галерея ---------- */
 .gen-gallery { border-top: 1px solid var(--border); background: var(--bg-sidebar); padding: 6px 20px 8px; }

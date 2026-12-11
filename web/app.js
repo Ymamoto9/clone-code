@@ -1973,6 +1973,88 @@ function setUIMode(mode, persist = true) {
 }
 document.querySelectorAll("#mode-switch button").forEach(b => { b.onclick = () => setUIMode(b.dataset.mode); });
 
+/* ---------- проверка версии и обновление с GitHub ---------- */
+let updateOverlay = null, updatePoll = null, updateLastInfo = null;
+function closeUpdate() {
+  clearInterval(updatePoll); updatePoll = null;
+  if (updateOverlay) { updateOverlay.remove(); updateOverlay = null; }
+}
+function updateMessage(info, manual) {
+  const current = info.current || "?", latest = info.latest || "?";
+  for (const id of ["btn-version", "gen-version"]) {
+    const b = document.getElementById(id);
+    if (b) { b.textContent = "v" + current; b.title = info.available ? `Доступна версия ${latest}. Клик — обновить` : "Проверить обновление Clone Code"; }
+  }
+  if (!manual && (!info.available || localStorage.getItem("klod_update_skip") === latest)) return;
+  closeUpdate();
+  const text = document.createElement("p");
+  text.className = "update-text";
+  text.textContent = info.error ? info.error : (info.available ? `Установлена версия ${current}. На GitHub доступна ${latest}.` :
+    (info.newer_local ? `Установлена версия ${current} — она новее ветки GitHub (${latest}). Обновление не требуется.` : `Установлена последняя версия ${current}.`));
+  const detail = document.createElement("p");
+  detail.className = "update-detail";
+  detail.textContent = "Обновление скачается из основной ветки GitHub. Настройки, модели, работы и config.json сохранятся. Перед заменой программа создаст резервную копию своих файлов.";
+  const status = document.createElement("div");
+  status.className = "update-status";
+  const actions = document.createElement("div");
+  actions.className = "modal-foot";
+  const stay = document.createElement("button");
+  stay.className = "ghost-btn"; stay.textContent = "Остаться на этой";
+  stay.onclick = () => { if (info.latest) localStorage.setItem("klod_update_skip", info.latest); closeUpdate(); };
+  const later = document.createElement("button");
+  later.className = "ghost-btn"; later.textContent = "Закрыть"; later.onclick = closeUpdate;
+  actions.append(stay, later);
+  if (info.available) {
+    const go = document.createElement("button");
+    go.className = "side-action"; go.textContent = "Обновиться с GitHub";
+    go.onclick = async () => {
+      go.disabled = true; stay.disabled = true; go.textContent = "Скачиваю…";
+      status.textContent = "Скачиваю обновление. Не закрывай Clone Code…";
+      try {
+        const r = await fetch("/api/update/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.msg || "не удалось начать");
+        updatePoll = setInterval(async () => {
+          try {
+            const d2 = await (await fetch("/api/update/status")).json();
+            const u = d2.update || {};
+            if (u.status === "downloading") status.textContent = `Скачиваю обновление… ${u.pct || 0}%`;
+            if (u.status === "ready") { clearInterval(updatePoll); status.textContent = "Обновление подготовлено. Clone Code перезапустится через несколько секунд."; }
+            if (u.status === "error") {
+              clearInterval(updatePoll); status.textContent = "Ошибка: " + (u.error || "не удалось обновиться");
+              go.disabled = false; stay.disabled = false; go.textContent = "Попробовать снова";
+            }
+          } catch (e) {}
+        }, 1000);
+      } catch (e) { status.textContent = e.message; go.disabled = false; stay.disabled = false; go.textContent = "Попробовать снова"; }
+    };
+    actions.append(go);
+  }
+  const link = document.createElement("a");
+  link.className = "update-link"; link.href = info.page || "https://github.com/Ymamoto9/clone-code";
+  link.target = "_blank"; link.rel = "noreferrer"; link.textContent = "Открыть GitHub ↗";
+  const box = document.createElement("section");
+  box.className = "modal pm-box update-box"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Обновление Clone Code");
+  const title = document.createElement("div"); title.className = "modal-title"; title.textContent = info.available ? "Доступна новая версия" : "Версия Clone Code";
+  box.append(title, text);
+  if (info.available) box.append(detail);
+  box.append(link, status, actions);
+  updateOverlay = document.createElement("div");
+  updateOverlay.className = "modal-overlay update-overlay";
+  updateOverlay.onclick = e => { if (e.target === updateOverlay) closeUpdate(); };
+  updateOverlay.append(box); document.body.append(updateOverlay);
+}
+async function checkUpdates(manual = false) {
+  try {
+    const d = await (await fetch("/api/update/status")).json();
+    updateLastInfo = d; updateMessage(d, manual);
+  } catch (e) {
+    if (manual) updateMessage({ current: "?", latest: "?", error: "Нет связи с Clone Code: " + e.message, page: "https://github.com/Ymamoto9/clone-code" }, true);
+  }
+}
+document.getElementById("btn-version").onclick = () => checkUpdates(true);
+document.getElementById("gen-version").onclick = () => checkUpdates(true);
+
 /* ---------- старт ---------- */
 async function init() {
   try {
@@ -2015,6 +2097,7 @@ async function init() {
   loadSessions();
   setUIMode(uiMode, false);     // режим «Генерация» запомнен с прошлого раза — студия откроется сама
   input.focus();
+  setTimeout(() => checkUpdates(false), 1200);
 }
 init();
 

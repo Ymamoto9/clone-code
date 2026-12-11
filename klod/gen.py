@@ -13,6 +13,7 @@
 E:\\ComfyUI\\PIPELINE\\ideogram46.py / make_video.py. Прогресс — по websocket ComfyUI (/ws).
 """
 import base64
+import io
 import json
 import math
 import os
@@ -105,7 +106,7 @@ ENGINES = [
      "caps": ["t2i", "edit", "img2img"], "negative": True, "magic": False, "max_mp": 1.1, "default_mp": 0.8,
      "multiple": 16, "steps": 28, "cfg": 5.0, "default_negative": ANIME_NEG,
      "load_text": "Загружаю модель — около минуты",
-     "prompt_tip": "Можно короткими тегами через запятую (1girl, smile, swing, park, sunset) или обычным текстом."},
+     "prompt_tip": "Можно короткими тегами через запятую (1girl, smile, swing, park, sunset) или обычным текстом.", "adult": True},
     {"id": "juggernaut", "name": "Juggernaut XL v9", "family": "sdxl", "style": "Фото",
      "desc": "Фотореализм: люди, пейзажи и предметы как на настоящем снимке.",
      "best": "фото · портреты · концепты",
@@ -150,7 +151,7 @@ ENGINES = [
      "speed": "≈40–45 минут на 3-секундный ролик на этом ПК",
      "files": WAN_FILES, "caps": ["video"], "negative": False, "magic": False, "max_mp": 0.4,
      "default_mp": 0.4, "multiple": 8, "steps": 12, "cfg": 1.0,
-     "load_text": "Загружаю две модели видео — 2–4 минуты в первый раз"},
+     "load_text": "Загружаю две модели видео — 2–4 минуты в первый раз", "adult": True},
 ]
 
 RATIOS = [
@@ -180,6 +181,11 @@ def engine_by_id(eid):
 def engines():
     md = models_dir()
     out = []
+    try:
+        from . import gencivitai
+        annotations = gencivitai.model_annotations()
+    except Exception:
+        annotations = {}
     known_ckpts = {e.get("ckpt") for e in ENGINES}
     for e in ENGINES:
         e = dict(e)
@@ -197,15 +203,17 @@ def engines():
         if n in known_ckpts:
             continue
         xl = bool(re.search(r"xl|sdxl|pony|illust|animagine|noob", n, re.I))
-        out.append({"id": "ckpt:" + n, "name": n.rsplit(".", 1)[0], "family": "sdxl", "style": "Аниме" if xl else "Фото",
-                    "desc": "Твой чекпойнт из папки models/checkpoints. " + ("Похож на SDXL." if xl else "Похож на SD 1.5 — небольшая и быстрая."),
-                    "best": "свой стиль", "speed": "1–2 мин на картинку" if xl else "30–60 с на картинку",
-                    "files": ["checkpoints/" + n], "ckpt": n, "caps": ["t2i", "edit", "img2img"], "negative": True,
-                    "magic": False, "max_mp": 1.1 if xl else 0.45, "default_mp": 0.8 if xl else 0.35,
-                    "multiple": 16 if xl else 8, "steps": 28 if xl else 24, "cfg": 5.5 if xl else 7.0,
-                    "default_negative": ANIME_NEG, "available": True, "missing": [],
-                    "load_text": "Загружаю модель — около минуты",
-                    "prompt_tip": ("Теги через запятую или обычный текст." if xl else "Короткий текст или теги через запятую.")})
+        item = {"id": "ckpt:" + n, "name": n.rsplit(".", 1)[0], "family": "sdxl", "style": "Аниме" if xl else "Фото",
+                "desc": "Твой чекпойнт из папки models/checkpoints. " + ("Похож на SDXL." if xl else "Похож на SD 1.5 — небольшая и быстрая."),
+                "best": "свой стиль", "speed": "1–2 мин на картинку" if xl else "30–60 с на картинку",
+                "files": ["checkpoints/" + n], "ckpt": n, "caps": ["t2i", "edit", "img2img"], "negative": True,
+                "magic": False, "max_mp": 1.1 if xl else 0.45, "default_mp": 0.8 if xl else 0.35,
+                "multiple": 16 if xl else 8, "steps": 28 if xl else 24, "cfg": 5.5 if xl else 7.0,
+                "default_negative": ANIME_NEG, "available": True, "missing": [],
+                "load_text": "Загружаю модель — около минуты",
+                "prompt_tip": ("Теги через запятую или обычный текст." if xl else "Короткий текст или теги через запятую.")}
+        item.update(annotations.get(item["id"], {}))
+        out.append(item)
     return out
 
 
@@ -339,19 +347,40 @@ def start_comfy():
     return {"running": False, "starting": True}
 
 
+def comfy_log(max_bytes=65536):
+    path = os.path.join(cfg("workdir"), "comfyui.log")
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except FileNotFoundError:
+        return {"ok": True, "path": path, "text": "Журнал появится после запуска ComfyUI.", "truncated": False}
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", data.decode("utf-8", "replace"))
+    if size > max_bytes:
+        text = "…\n" + text.split("\n", 1)[-1]
+    return {"ok": True, "path": path, "text": text, "truncated": size > max_bytes}
+
+
 def restart_comfy():
-    """Убить ComfyUI (по порту) и поднять заново — если он завис или потерял GPU."""
+    """Убить ComfyUI (по порту и процессу установки) и поднять заново — если он завис или потерял GPU."""
     from . import server as srv
     from . import tools
     global STARTING
     with LOCK:
         STARTING = True
     try:
-        for pid in srv._pids_on_port(8188):
+        pids = set(srv._pids_on_port(8188))
+        pids.update(tools._comfy_pids())
+        proc = tools._comfy_proc
+        if proc is not None and proc.poll() is None:
+            pids.add(proc.pid)
+        for pid in pids:
             srv._kill_tree(pid)
         tools._comfy_proc = None
         for _ in range(20):
-            if not srv._pids_on_port(8188):
+            if not srv._pids_on_port(8188) and not tools._comfy_pids():
                 break
             time.sleep(0.5)
     finally:
@@ -1010,7 +1039,7 @@ def graph_ckpt_t2i(eng, prompt, negative, w, h, seed, steps, cfgv, prefix):
     return g, labels, ["7"], [steps]
 
 
-def graph_ckpt_img2img(eng, prompt, negative, image_name, seed, steps, cfgv, denoise, prefix):
+def graph_ckpt_img2img(eng, prompt, negative, image_name, seed, steps, cfgv, denoise, prefix, mask_name=None):
     g = {
         "3": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": eng["ckpt"]}},
         "4": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["3", 1], "text": prompt}},
@@ -1025,6 +1054,11 @@ def graph_ckpt_img2img(eng, prompt, negative, image_name, seed, steps, cfgv, den
     }
     labels = {"3": eng.get("load_text", "Загружаю модель"), "4": "Понимаю описание", "5": "Понимаю описание",
               "10": "Читаю фото", "7": "Перерисовываю в новом стиле", "8": "Собираю картинку", "9": "Сохраняю"}
+    if mask_name:
+        g["12m"] = {"class_type": "LoadImageMask", "inputs": {"image": mask_name, "channel": "red"}}
+        g["11"] = {"class_type": "VAEEncodeForInpaint", "inputs": {"pixels": ["10", 0], "vae": ["3", 2],
+                                                                         "mask": ["12m", 0], "grow_mask_by": 6}}
+        labels["7"] = "Восстанавливаю только выделенную область"
     return g, labels, ["7"], [steps]
 
 
@@ -1141,10 +1175,18 @@ def graph_wan_video(image_name, motion_prompt, seed, jid=None):
 
 def _safe_photo(p):
     p = os.path.normpath((p or "").strip())
-    root = os.path.normpath(gen_root())
-    if not p.lower().startswith(root.lower()) or not os.path.isfile(p):
+    if not os.path.isfile(p):
         raise GenError("Фото не найдено: загрузи его заново.")
-    return p
+    roots = [os.path.normpath(gen_root()), os.path.normpath(cfg("workdir"))]
+    for root in roots:
+        try:
+            if os.path.commonpath((p.lower(), root.lower())) == root.lower():
+                return p
+        except (ValueError, OSError):
+            pass
+    if _in_batch_dir(p):
+        return p
+    raise GenError("Фото не найдено: загрузи его заново.")
 
 
 def _stage(j, path, idx, max_mp, round_to=32):
@@ -1163,6 +1205,33 @@ def _stage(j, path, idx, max_mp, round_to=32):
     dst = os.path.join(_comfy_input(), fn)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     im.save(dst, "PNG")
+    return fn
+
+
+def _decode_mask(data):
+    if not data:
+        return None
+    try:
+        encoded = str(data).split(",", 1)[1] if str(data).startswith("data:") else str(data)
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > 30 * 2 ** 20:
+            raise ValueError("слишком большая маска")
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        if im.width * im.height > 40_000_000:
+            raise ValueError("слишком большой размер маски")
+        return im.convert("RGB").getchannel("R")
+    except Exception:
+        raise GenError("Не удалось прочитать маску. Очисти её и нарисуй заново.")
+
+
+def _stage_mask(j, mask, image_name):
+    if mask is None:
+        return None
+    with Image.open(os.path.join(_comfy_input(), image_name)) as ref:
+        size = ref.size
+    fn = "klod_%s_mask.png" % j["id"]
+    mask.resize(size, Image.LANCZOS).save(os.path.join(_comfy_input(), fn), "PNG")
     return fn
 
 
@@ -1194,7 +1263,8 @@ def run_t2i(j, s):
     seed = _seed_of(s)
     j["total"] = count
     j["spec"] = {"kind": "t2i", "engine": eng["id"], "prompt": prompt, "negative": negative, "ratio": s.get("ratio"),
-                 "mp": mp, "count": count, "seed": seed, "steps": steps, "cfg": cfgv, "magic": magic, "w": w, "h": h}
+                 "mp": mp, "count": count, "seed": seed, "steps": steps, "cfg": cfgv, "magic": magic, "w": w, "h": h,
+                 "adult": bool(s.get("adult"))}
     ensure_comfy(j)
     free_llm(j, full=eng["family"] in ("ideogram", "qwen", "flux"))
     _unload_other_family(eng["family"])
@@ -1228,11 +1298,6 @@ def run_t2i(j, s):
 
 
 def run_edit(j, s):
-    eng = engine_by_id(s.get("engine") or "ideogram")
-    if "edit" not in eng.get("caps", []):
-        raise GenError("Модель «%s» не умеет править фото — выбери Ideogram 4.6 или аниме-модель." % eng["name"])
-    if not eng["available"]:
-        raise GenError("Модель «%s» не готова: нет файлов %s." % (eng["name"], ", ".join(eng["missing"])))
     photos = [_safe_photo(p) for p in (s.get("photos") or []) if p]
     if not photos:
         raise GenError("Добавь фото, которое нужно поправить.")
@@ -1240,14 +1305,37 @@ def run_edit(j, s):
     if len(prompt) < 3:
         raise GenError("Напиши, что изменить на фото.")
     seed = _seed_of(s)
-    j["spec"] = dict(s, seed=seed)
+    mask = _decode_mask(s.get("mask"))
+    saved_spec = dict(s, seed=seed)
+    saved_spec.pop("mask", None)
+    saved_spec["mask_used"] = mask is not None
+    j["spec"] = saved_spec
     j["before"] = {"path": photos[0], "url": _file_url(photos[0])}
+    if s.get("localHeal"):
+        if mask is None:
+            raise GenError("Сначала закрась дефект волшебной кистью.")
+        j["text"] = "Восстанавливаю текстуру по соседним участкам…"
+        try:
+            healed = genimg.heal_region(photos[0], mask)
+        except ValueError as e:
+            raise GenError(str(e))
+        dst = os.path.join(_out_dir(), "%s_1.png" % j["id"])
+        healed.save(dst, "PNG")
+        j["files"].append({"path": dst, "url": _file_url(dst), "name": os.path.basename(dst), "type": "images"})
+        j["state"] = "done"
+        _set_text(j, "Готово")
+        return
+    eng = engine_by_id(s.get("engine") or "ideogram")
+    if "edit" not in eng.get("caps", []):
+        raise GenError("Модель «%s» не умеет править фото — выбери Ideogram 4.6 или аниме-модель." % eng["name"])
+    if not eng["available"]:
+        raise GenError("Модель «%s» не готова: нет файлов %s." % (eng["name"], ", ".join(eng["missing"])))
     ensure_comfy(j)
     ideogram = eng["family"] == "ideogram"
     free_llm(j, full=ideogram or eng["family"] == "flux")
     _unload_other_family(eng["family"])
     out_dir = _out_dir()
-    j["text"] = "Готовлю фото…"
+    j["text"] = "Готовлю фото и маску…" if mask is not None else "Готовлю фото…"
     if ideogram:
         names = [_stage(j, photos[0], 1, 1.3)] + [_stage(j, p, i + 2, 1.0) for i, p in enumerate(photos[1:4])]
         magic = bool(s.get("magic", False)) and bool(eng.get("magic"))
@@ -1256,6 +1344,7 @@ def run_edit(j, s):
         load_nodes = IDEO_LOAD_NODES
     else:
         name = _stage(j, photos[0], 1, 1.1)
+        mask_name = _stage_mask(j, mask, name) if eng["family"] != "flux" else None
         steps = int(s.get("steps") or eng.get("steps") or 28)
         denoise = max(0.2, min(0.95, float(s.get("denoise") or 0.6)))
         negative = (s.get("negative") or eng.get("default_negative") or "").strip()
@@ -1263,10 +1352,15 @@ def run_edit(j, s):
             g, labels, sn, ss = graph_flux_img2img(eng, prompt, name, seed, steps, denoise, "klod_gen/%s_1" % j["id"])
         else:
             g, labels, sn, ss = graph_ckpt_img2img(eng, prompt, negative, name, seed, steps, float(eng.get("cfg") or 5.0), denoise,
-                                                   "klod_gen/%s_1" % j["id"])
+                                                   "klod_gen/%s_1" % j["id"], mask_name=mask_name)
         load_nodes = ["3"]
     files, _cap = submit_and_wait(g, j, labels, sn, ss, load_nodes=load_nodes)
-    _collect(j, files, out_dir, 1)
+    got = _collect(j, files, out_dir, 1)
+    for item in got:
+        if not item.get("path", "").lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+            continue
+        finished = genimg.restore_edit(photos[0], item["path"], mask=mask, keep=float(s.get("keep") or 15))
+        finished.save(item["path"], "PNG")
     j["state"] = "done"
     _set_text(j, "Готово")
 
@@ -1276,11 +1370,15 @@ def run_color(j, s):
     if not photos:
         raise GenError("Добавь фото.")
     adj = {k: v for k, v in (s.get("color") or {}).items() if k in {f[0] for f in genimg.COLOR_FIELDS}}
-    j["spec"] = {"kind": "color", "color": adj}
+    transform = dict(s.get("transform") or {})
+    j["spec"] = {"kind": "color", "color": adj, "transform": transform, "photos": photos[:1], "adult": bool(s.get("adult"))}
     j["before"] = {"path": photos[0], "url": _file_url(photos[0])}
     _set_text(j, "Обрабатываю фото…")
     dst = os.path.join(_out_dir(), "%s_1.png" % j["id"])
-    genimg.colorize(photos[0], dst, adj)
+    if transform:
+        genimg.transform_apply(genimg.load(photos[0]), transform).save(dst, "PNG")
+    else:
+        genimg.colorize(photos[0], dst, adj)
     j["files"].append({"path": dst, "url": _file_url(dst), "name": os.path.basename(dst), "type": "images"})
     j["state"] = "done"
     _set_text(j, "Готово")
@@ -1347,7 +1445,7 @@ def run_video(j, s):
     if len(motion) < 3:
         raise GenError("Напиши, что должно двигаться.")
     seed = _seed_of(s)
-    j["spec"] = {"kind": "video", "prompt": motion, "seed": seed}
+    j["spec"] = {"kind": "video", "prompt": motion, "seed": seed, "adult": bool(s.get("adult"))}
     j["before"] = {"path": photos[0], "url": _file_url(photos[0])}
     ensure_comfy(j)
     free_llm(j, full=True)
@@ -1382,7 +1480,7 @@ def validate(spec):
     if kind in ("t2i", "edit", "video") and len(prompt) < 3:
         raise GenError({"t2i": "Напиши, что нарисовать.", "edit": "Напиши, что изменить на фото.",
                         "video": "Напиши, что должно двигаться."}[kind])
-    if kind in ("t2i", "edit"):
+    if kind in ("t2i", "edit") and not (kind == "edit" and spec.get("localHeal")):
         eng = engine_by_id(spec.get("engine") or "ideogram")
         cap = "t2i" if kind == "t2i" else "edit"
         if cap not in eng.get("caps", []):
@@ -1585,6 +1683,18 @@ def _in_batch_dir(d):
         return False
 
 
+def _allowed_work_path(path):
+    p = os.path.normpath((path or "").strip())
+    roots = [os.path.normpath(gen_root()), os.path.normpath(cfg("workdir"))]
+    for root in roots:
+        try:
+            if os.path.commonpath((p.lower(), root.lower())) == root.lower():
+                return p
+        except (ValueError, OSError):
+            pass
+    return p if _in_batch_dir(p) else None
+
+
 # ====================================================================== HTTP (вызывается из webui.Handler)
 
 def handle_get(h, path, parsed):
@@ -1592,6 +1702,8 @@ def handle_get(h, path, parsed):
     sub = path[len("/api/gen/"):]
     if sub == "status":
         return h._json(status())
+    if sub == "log":
+        return h._json(comfy_log())
     if sub == "schema":
         return h._json(schema())
     if sub == "gallery":
@@ -1607,6 +1719,22 @@ def handle_get(h, path, parsed):
         if not data:
             return h._send(404, b"")
         return h._send(200, data, "image/jpeg")
+    if sub == "download":
+        fp = _allowed_work_path((q.get("p") or [""])[0])
+        if not fp or not os.path.isfile(fp):
+            return h._json({"ok": False, "msg": "Файл работы не найден."}, 404)
+        name = os.path.basename(fp)
+        fallback = "clone-code" + (os.path.splitext(name)[1] or ".bin")
+        h.send_response(200)
+        h.send_header("Content-Type", "application/octet-stream")
+        h.send_header("Content-Disposition", "attachment; filename=\"%s\"; filename*=UTF-8''%s" %
+                      (fallback, urllib.parse.quote(name)))
+        h.send_header("Content-Length", str(os.path.getsize(fp)))
+        h.send_header("Cache-Control", "no-store")
+        h.end_headers()
+        with open(fp, "rb") as f:
+            shutil.copyfileobj(f, h.wfile, 1024 * 1024)
+        return None
     return h._json({"ok": False, "msg": "unknown"}, 404)
 
 
@@ -1643,9 +1771,8 @@ def handle_post(h):
                 j["text"] = "Останавливаю…"
             return h._json({"ok": bool(j)})
         if sub == "open":
-            d = os.path.normpath((spec.get("path") or gen_root()))
-            if not d.lower().startswith(os.path.normpath(gen_root()).lower()) and not d.lower().startswith(os.path.normpath(cfg("workdir")).lower()) \
-                    and not _in_batch_dir(d):
+            d = _allowed_work_path(spec.get("path") or gen_root())
+            if not d:
                 return h._json({"ok": False, "msg": "открывать можно только папку работ"}, 400)
             if os.path.isfile(d):
                 d = os.path.dirname(d)

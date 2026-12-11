@@ -247,6 +247,11 @@ def cmd_selftest(out, a):
     out.print(json.dumps(hw, ensure_ascii=False, indent=1))
     P = hwmod.potential(hw)
     out.print("вердикт: %s (%d) — %s" % (P["name"], P["level"], P["head"]))
+    unsupported = core.unsupported_reason(hw)
+    if unsupported:
+        out.print("Установка недоступна: " + unsupported)
+        out.print("SELFTEST OK")
+        return 0
     ok = True
     home = os.path.join(os.path.expanduser("~"), "CloneCode")
     base = {"install_dir": home, "models_dir": os.path.join(home, "models"), "data_dir": home}
@@ -616,6 +621,7 @@ class SetupApp:
         self.hw_table = self._card(self.hw_inner)
         self.verdict_box = tk.Frame(self.hw_inner, bg=COL["bg"])
         ctl["on_show"] = self._render_hw
+        ctl["can_next"] = self._hw_ok
         ctl["footer_extra"] = ("Проверить заново", self._redetect)
 
     def _render_hw(self):
@@ -657,6 +663,12 @@ class SetupApp:
             fill="x", padx=16, pady=(8, 12))
         self.hw_inner.update_idletasks()
         self.hw_canvas.configure(scrollregion=self.hw_canvas.bbox("all"))
+
+    def _hw_ok(self):
+        if self.hw is None:
+            return False, "железо ещё проверяется — подождите несколько секунд"
+        reason = core.unsupported_reason(self.hw)
+        return (False, reason) if reason else (True, "")
 
     def _redetect(self):
         if self.hw is None:
@@ -791,6 +803,30 @@ class SetupApp:
                 tk.Label(fr, text=note, bg=COL["bg"], fg=COL["dim"], font=FONT_S, anchor="w", wraplength=wl, justify="left").grid(
                     row=1, column=0, columnspan=3, sticky="w", pady=(0, 2))
 
+        head("Готовые решения под ваше железо", COL["accent"], FONT_H2, (4, 2))
+        head("Примените набор — ниже останутся обычные галочки, которые можно изменить. " + core.HARDWARE_SURVEY["note"],
+             COL["muted"], FONT, (0, 6))
+        recommended = core.recommended_setup(hw)
+        for setup in core.SETUPS:
+            sid = setup["id"]
+            status = core.setup_status(sid, hw)
+            box = sub_row(build=None, padx=0, pady=2)
+            box.configure(bg=COL["card"] if sid == recommended else COL["bg"])
+            box.grid_columnconfigure(0, weight=1)
+            title = setup["name"] + ("  ·  рекомендуется" if sid == recommended else "")
+            tk.Label(box, text=title, bg=box["bg"], fg=COL["accent"] if sid == recommended else COL["text"],
+                     font=FONT_B, anchor="w").grid(row=0, column=0, sticky="w", padx=12, pady=(8, 0))
+            tk.Button(box, text="Применить" if status["available"] else "Не подходит", command=lambda x=sid: self._apply_setup(x),
+                      state="normal" if status["available"] else "disabled", bg=COL["accent"] if status["available"] else COL["card"],
+                      fg=COL["text"], disabledforeground=COL["dim"], relief="flat", bd=0, padx=12, pady=5, font=FONT).grid(
+                row=0, column=1, rowspan=3, sticky="e", padx=12, pady=8)
+            tk.Label(box, text="%s · модели ≈ %.0f ГБ" % (setup["req"], status["models_gb"]), bg=box["bg"], fg=COL["muted"],
+                     font=FONT_S, anchor="w").grid(row=1, column=0, sticky="w", padx=12)
+            reason = setup["desc"] if status["available"] else (status["blocked"][0][1] if status["blocked"] else core.unsupported_reason(hw))
+            tk.Label(box, text=reason, bg=box["bg"], fg=COL["muted"] if status["available"] else COL["dim"], font=FONT,
+                     anchor="w", wraplength=wl - 80, justify="left").grid(row=2, column=0, sticky="w", padx=12, pady=(0, 8))
+        head("Или соберите установку сами", COL["accent"], FONT_H2, (18, 2))
+
         for b in models.BRANCHES:
             head("%s  %s" % (b["icon"], b["title"]), COL["accent"], FONT_H2, (18, 2))
             head(b["hint"], COL["muted"], FONT, (0, 6))
@@ -912,6 +948,18 @@ class SetupApp:
             self.fit_missing.pack(fill="x", padx=18, pady=(4, 0))
         tk.Frame(self.fit_box, bg=COL["card"], height=10).pack()
 
+    def _apply_setup(self, setup_id):
+        setup = core.SETUP_BY_ID[setup_id]
+        if not core.setup_status(setup_id, self.hw)["available"]:
+            return
+        for mid, var in self.V["model"].items():
+            var.set(mid in setup["models"])
+        for fid, var in self.V["extra"].items():
+            var.set(fid in setup["features"])
+        self.sel_prefilled = True
+        self._sel_changed()
+        self.hint.configure(text="Применён набор «%s». Проверьте галочки и место на диске." % setup["name"], fg=COL["ok"])
+
     def _sel_changed(self):
         V = self.V
         if V["comfy_mode"].get() == "existing" and not V["comfy_existing"].get().strip():
@@ -922,6 +970,9 @@ class SetupApp:
     def _sel_ok(self):
         if self.hw is None:
             return False, "железо ещё проверяется — подождите несколько секунд"
+        reason = core.unsupported_reason(self.hw)
+        if reason:
+            return False, reason
         plan = self.plan
         if not plan:
             return False, "не удалось составить план: отметьте хотя бы одну модель"

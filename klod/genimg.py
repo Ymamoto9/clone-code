@@ -123,7 +123,14 @@ COLOR_FIELDS = [
     ("exposure", "Экспозиция (светлее / темнее)", "range", "Общая яркость снимка"),
     ("contrast", "Контраст", "range", "Разница между светлым и тёмным: больше — сочнее, меньше — мягче"),
     ("saturation", "Насыщенность цвета", "range", "Яркость красок: больше — сочные цвета, −100 — чёрно-белое"),
-    ("warmth", "Теплота (синий ↔ жёлтый)", "range", "Отрицательные — холодный синий, положительные — тёплый закатный"),
+    ("warmth", "Температура (синий ↔ жёлтый)", "range", "Отрицательные — холодный синий, положительные — тёплый закатный"),
+    ("tint", "Оттенок (зелёный ↔ пурпурный)", "range", "Убирает зелёный или пурпурный отлив кожи и освещения"),
+    ("highlights", "Света", "range", "Восстановление или усиление светлых участков"),
+    ("shadows", "Тени", "range", "Проявление или затемнение тёмных участков"),
+    ("whites", "Белая точка", "range", "Уровень самых светлых деталей"),
+    ("blacks", "Чёрная точка", "range", "Глубина теней без изменения общей экспозиции"),
+    ("clarity", "Чёткость", "range0", "Локальный контраст и микродетали"),
+    ("dehaze", "Устранение дымки", "range0", "Убирает молочную пелену, усиливает глубину"),
     ("sharpen", "Резкость", "range0", "Подчёркивает детали (много — шум и «песок»)"),
     ("vignette", "Виньетка", "range0", "Затемнение по краям — внимание к центру"),
     ("skin", "Ретушь кожи", "bool", "Мягко разглаживает кожу, не трогая глаза и волосы"),
@@ -139,6 +146,24 @@ COLOR_PRESETS = [
     ("bw", "🖤 Ч/Б кино", {"auto": True, "exposure": 0, "contrast": 14, "saturation": 0, "warmth": 0, "sharpen": 18, "vignette": 28, "skin": False, "bw": True}),
     ("retouch", "😄 Ретушь кожи", {"auto": True, "exposure": 1, "contrast": 4, "saturation": 2, "warmth": 3, "sharpen": 10, "vignette": 0, "skin": True, "bw": False}),
 ]
+
+
+def _tone(im, a):
+    keys = ("highlights", "shadows", "whites", "blacks")
+    if not any(float(a.get(k) or 0) for k in keys):
+        return im
+    import numpy as np
+    arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+    lum = arr[..., 0] * 0.2126 + arr[..., 1] * 0.7152 + arr[..., 2] * 0.0722
+    hi = float(a.get("highlights") or 0) / 100.0
+    sh = float(a.get("shadows") or 0) / 100.0
+    wh = float(a.get("whites") or 0) / 100.0
+    bl = float(a.get("blacks") or 0) / 100.0
+    delta = hi * 0.35 * lum ** 2 + sh * 0.35 * (1 - lum) ** 2
+    delta += wh * 0.25 * np.clip((lum - 0.55) / 0.45, 0, 1)
+    delta -= bl * 0.25 * np.clip((0.55 - lum) / 0.55, 0, 1)
+    arr = np.clip(arr + delta[..., None], 0, 1)
+    return Image.fromarray((arr * 255).astype("uint8"), "RGB")
 
 
 def color_apply(im, a):
@@ -163,6 +188,12 @@ def color_apply(im, a):
                 b = b.point(lambda v: int(255 * (v / 255.0) ** (1 - 0.28 * -w)))
                 r = r.point(lambda v: int(255 * (v / 255.0) ** (1 + 0.28 * -w)))
             im = Image.merge("RGB", (r, g, b))
+        tint = max(-100, min(100, float(a.get("tint") or 0))) / 100.0
+        if abs(tint) > 0.01:
+            r, g, b = im.split()
+            g = g.point(lambda v: int(255 * (v / 255.0) ** (1 + 0.35 * tint)))
+            im = Image.merge("RGB", (r, g, b))
+        im = _tone(im, a)
         sat = max(-100, min(100, float(a.get("saturation") or 0)))
         if sat:
             im = ImageEnhance.Color(im).enhance(max(0.0, 1 + sat / 100.0))
@@ -172,8 +203,18 @@ def color_apply(im, a):
     con = max(-100, min(100, float(a.get("contrast") or 0)))
     if con:
         im = ImageEnhance.Contrast(im).enhance(max(0.2, 1 + con / 100.0 * 0.8))
+    dh = max(0, min(100, int(a.get("dehaze") or 0)))
+    if dh:
+        clear = ImageOps.autocontrast(im, cutoff=0.8)
+        clear = ImageEnhance.Color(clear).enhance(1.08)
+        im = Image.blend(im, clear, dh / 100.0 * 0.75)
     if a.get("skin"):
         im = skin_smooth(im, 0.6)
+    cl = max(0, min(100, int(a.get("clarity") or 0)))
+    if cl:
+        blurred = im.filter(ImageFilter.GaussianBlur(8))
+        detail = ImageChops.add(im, ImageChops.subtract(im, blurred, scale=1, offset=128), scale=1, offset=-128)
+        im = Image.blend(im, detail, cl / 100.0 * 0.55)
     sh = max(0, min(100, int(a.get("sharpen") or 0)))
     if sh:
         im = im.filter(ImageFilter.UnsharpMask(radius=2, percent=int(sh * 2.2), threshold=3))
@@ -187,6 +228,137 @@ def colorize(src, dst, a):
     im = limit(load(src), 12)                 # до 12 Мп — быстрее, для печати хватит
     color_apply(im, a).save(dst, "PNG")
     return dst
+
+
+def transform_apply(im, spec):
+    s = spec or {}
+    try:
+        angle = max(-180, min(180, float(s.get("rotate") or 0)))
+    except (TypeError, ValueError):
+        angle = 0
+    if angle:
+        im = im.rotate(-angle, resample=Image.BICUBIC, expand=True)
+    if s.get("flipx"):
+        im = ImageOps.mirror(im)
+    if s.get("flipy"):
+        im = ImageOps.flip(im)
+    try:
+        crop = max(0, min(40, float(s.get("crop") or 0))) / 100.0
+    except (TypeError, ValueError):
+        crop = 0
+    if crop:
+        w, h = im.size
+        dx, dy = int(w * crop / 2), int(h * crop / 2)
+        im = im.crop((dx, dy, w - dx, h - dy))
+    return im
+
+
+def restore_edit(original, generated, mask=None, keep=15):
+    """Вернуть исходное разрешение и бережно смешать правку без ореолов и смены всего кадра."""
+    orig = load(original) if isinstance(original, (str, os.PathLike)) else original.convert("RGB")
+    gen = load(generated) if isinstance(generated, (str, os.PathLike)) else generated.convert("RGB")
+    big = gen.resize(orig.size, Image.LANCZOS) if gen.size != orig.size else gen
+    if mask is not None:
+        m = mask.convert("L").resize(orig.size, Image.LANCZOS)
+        m = m.filter(ImageFilter.MedianFilter(3))
+        m = m.filter(ImageFilter.GaussianBlur(max(1.5, min(10.0, orig.size[0] / 450.0))))
+        big = _match_edge_color(orig, big, m)
+    else:
+        small = orig.resize(gen.size, Image.LANCZOS) if orig.size != gen.size else orig
+        import numpy as np
+        delta = np.abs(np.asarray(gen, dtype=np.int16) - np.asarray(small, dtype=np.int16)).max(axis=2)
+        threshold = max(8, min(35, int(keep or 15)))
+        m = Image.fromarray(np.clip((delta - threshold) * 12, 0, 255).astype("uint8"), "L")
+        m = m.filter(ImageFilter.MedianFilter(5))
+        m = m.filter(ImageFilter.GaussianBlur(max(1.5, gen.size[0] / 500.0))).resize(orig.size, Image.BILINEAR)
+    return Image.composite(big, orig, m)
+
+
+def _match_edge_color(orig, gen, mask):
+    """Нейтрализовать цветовой шов по внешнему кольцу маски, не трогая текстуру объекта."""
+    try:
+        import numpy as np
+        core = mask.point(lambda v: 255 if v > 180 else 0)
+        ring = ImageChops.subtract(core.filter(ImageFilter.MaxFilter(31)), core)
+        select = (np.asarray(ring, dtype=np.uint8) > 80) & (np.asarray(mask, dtype=np.uint8) < 40)
+        if int(select.sum()) < 80:
+            return gen
+        a = np.asarray(orig, dtype=np.float32)
+        b = np.asarray(gen, dtype=np.float32)
+        shift = np.clip(a[select].mean(axis=0) - b[select].mean(axis=0), -18, 18)
+        return Image.fromarray(np.clip(b + shift.reshape(1, 1, 3), 0, 255).astype("uint8"), "RGB")
+    except Exception:
+        return gen
+
+
+def heal_region(original, mask):
+    """Content-aware healing для небольших дефектов: донорская текстура из соседней области."""
+    orig = load(original) if isinstance(original, (str, os.PathLike)) else original.convert("RGB")
+    m = mask.convert("L").resize(orig.size, Image.LANCZOS)
+    import numpy as np
+    binary = np.asarray(m, dtype=np.uint8) > 100
+    ys, xs = np.nonzero(binary)
+    if not len(xs):
+        return orig
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
+    bw, bh = x1 - x0, y1 - y0
+    if len(xs) > orig.size[0] * orig.size[1] * 0.02 or max(bw, bh) > min(orig.size) * 0.15:
+        raise ValueError("Для волшебной кисти выдели меньшую область; большую лучше изменить нейросетью.")
+    core = Image.fromarray((binary * 255).astype("uint8"), "L")
+    pad = max(5, min(24, max(bw, bh) // 8))
+    ring_im = ImageChops.subtract(core.filter(ImageFilter.MaxFilter(pad * 2 + 1)), core)
+    ring = np.asarray(ring_im, dtype=np.uint8) > 40
+    ry, rx = np.nonzero(ring)
+    arr = np.asarray(orig, dtype=np.float32)
+    crop = arr[y0:y1, x0:x1].copy()
+    unknown = binary[y0:y1, x0:x1].copy()
+    for _ in range(max(bw, bh) * 2 + 2):
+        if not unknown.any():
+            break
+        sums = np.zeros_like(crop)
+        count = np.zeros(unknown.shape, dtype=np.float32)
+        known = ~unknown
+        for dy, dx, weight in ((0, -1, 1.0), (0, 1, 1.0), (-1, 0, 1.0), (1, 0, 1.0),
+                               (-1, -1, 0.7), (-1, 1, 0.7), (1, -1, 0.7), (1, 1, 0.7)):
+            near = np.roll(known, (dy, dx), axis=(0, 1))
+            values = np.roll(crop, (dy, dx), axis=(0, 1))
+            if dy == 1:
+                near[0, :] = False
+            elif dy == -1:
+                near[-1, :] = False
+            if dx == 1:
+                near[:, 0] = False
+            elif dx == -1:
+                near[:, -1] = False
+            take = unknown & near
+            sums[take] += values[take] * weight
+            count[take] += weight
+        edge = unknown & (count > 0)
+        if not edge.any():
+            break
+        crop[edge] = sums[edge] / count[edge, None]
+        unknown[edge] = False
+    residual = arr - np.asarray(orig.filter(ImageFilter.GaussianBlur(2.2)), dtype=np.float32)
+    samples = residual[ry, rx]
+    rng = np.random.default_rng(42)
+    sh, sw = max(2, (bh + 1) // 2), max(2, (bw + 1) // 2)
+    noise = samples[rng.integers(0, len(samples), size=(sh, sw, 1))]
+    channels = []
+    for c in range(3):
+        ch = Image.fromarray(noise[:, :, 0, c].astype(np.float32), "F").resize((bw, bh), Image.BILINEAR)
+        values = np.asarray(ch, dtype=np.float32).copy()
+        desired = float(samples[:, c].std())
+        current = float(values.std())
+        if current > 0.05 and desired > 0.05:
+            values *= min(1.5, max(0.5, desired / current))
+        channels.append(values)
+    texture = np.stack(channels, axis=2)
+    crop = np.clip(crop + texture * 0.75, 0, 255)
+    healed = arr.copy()
+    healed[y0:y1, x0:x1] = crop
+    donor = Image.fromarray(healed.astype("uint8"), "RGB")
+    feather = m.filter(ImageFilter.GaussianBlur(max(1.0, min(2.5, max(bw, bh) / 45.0))))
+    return Image.composite(donor, orig, feather)
 
 
 # ---------- коллаж ----------

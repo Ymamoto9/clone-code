@@ -17,8 +17,10 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -111,6 +113,8 @@ g, lab, sn, ss = gen.graph_ckpt_t2i(gen.engine_by_id("animagine"), "p", "n", 832
 check("sdxl t2i: KSampler euler_ancestral/normal, denoise 1", g["7"]["inputs"]["sampler_name"] == "euler_ancestral" and g["7"]["inputs"]["denoise"] == 1.0 and g["7"]["inputs"]["cfg"] == 5.5)
 g, lab, sn, ss = gen.graph_ckpt_img2img(gen.engine_by_id("animagine"), "p", "n", "a.png", 1, 28, 5.0, 0.6, "x")
 check("sdxl img2img: VAEEncode от LoadImage, denoise 0.6", g["11"]["class_type"] == "VAEEncode" and g["7"]["inputs"]["denoise"] == 0.6)
+g, lab, sn, ss = gen.graph_ckpt_img2img(gen.engine_by_id("animagine"), "p", "n", "a.png", 1, 28, 5.0, 0.75, "x", mask_name="mask.png")
+check("sdxl inpaint: красная маска и VAEEncodeForInpaint", g["12m"]["class_type"] == "LoadImageMask" and g["12m"]["inputs"]["channel"] == "red" and g["11"]["class_type"] == "VAEEncodeForInpaint" and g["11"]["inputs"]["mask"] == ["12m", 0])
 g, lab, sn, ss = gen.graph_qwen_t2i("p", "", 1024, 1024, 1, 25, "x")
 check("qwen: TextEncodeQwenImage21 + QwenImage21Cache + cfg 1", g["452"]["class_type"] == "TextEncodeQwenImage21" and g["458"]["inputs"]["cfg"] == 1.0 and g["458"]["inputs"]["model"] == ["480", 0])
 g, lab, sn, ss = gen.graph_wan_video("f.png", "движ", 5)
@@ -145,6 +149,44 @@ expect_err("video без текста движения", {"kind": "video", "prom
 expect_err("collage без фото", {"kind": "collage", "prompt": "", "photos": []}, "хотя бы одно")
 expect_err("неизвестный kind", {"kind": "nope"}, "неизвестный")
 check("validate: корректный color проходит", gen.validate({"kind": "color", "prompt": "", "photos": [ph[0]], "color": {"auto": True}}))
+
+# ---------------------------------------------------------------- скрытый запуск ComfyUI и его журнал
+section("ComfyUI: скрытый запуск и журнал")
+from klod import tools                        # noqa: E402
+
+
+class FakeComfyProcess:
+    def poll(self):
+        return None
+
+
+cfg_values = {"comfy_python": sys.executable, "comfy_dir": ROOT, "workdir": TMP}
+fake_cfg = lambda key, default=None: cfg_values.get(key, default)  # noqa: E731
+popen = mock.Mock(return_value=FakeComfyProcess())
+old_proc = tools._comfy_proc
+try:
+    with mock.patch.object(tools, "cfg", side_effect=fake_cfg), \
+            mock.patch.object(tools, "_comfy_stat", side_effect=[False, False, False, True]), \
+            mock.patch.object(tools, "_comfy_pids", return_value=[]), \
+            mock.patch.object(tools.time, "sleep", return_value=None), \
+            mock.patch.object(tools.subprocess, "Popen", popen):
+        tools._comfy_proc = None
+        check("ComfyUI поднялся через скрытый дочерний процесс", tools._ensure_comfy(timeout_s=1) is True)
+    flags = popen.call_args.kwargs["creationflags"]
+    check("Windows: CREATE_NO_WINDOW не даёт открыть терминал поверх Clone Code",
+          os.name != "nt" or flags & tools.subprocess.CREATE_NO_WINDOW)
+    check("Windows: отдельная процессная группа сохранена",
+          os.name != "nt" or flags & tools.subprocess.CREATE_NEW_PROCESS_GROUP)
+finally:
+    tools._comfy_proc = old_proc
+
+with open(os.path.join(TMP, "comfyui.log"), "wb") as f:
+    f.write(("старая строка\n" + "x" * 1000 + "\n\x1b[32m[INFO]\x1b[0m последняя строка").encode("utf-8"))
+with mock.patch.object(gen, "cfg", side_effect=fake_cfg):
+    log_data = gen.comfy_log(max_bytes=128)
+check("журнал отдаёт последние строки без загрузки всего файла",
+      log_data["truncated"] and log_data["text"].endswith("[INFO] последняя строка") and "старая строка" not in log_data["text"])
+check("журнал очищает терминальные ANSI-коды цвета", "\x1b" not in log_data["text"])
 
 # ---------------------------------------------------------------- websocket-клиент
 section("websocket-клиент (stdlib) против эхо-сервера")
@@ -233,8 +275,35 @@ check("цветокоррекция меняет пиксели и сохран�
 dst = genimg.colorize(ps[0], os.path.join(TMP, "bw.png"), {"bw": True})
 bw = Image.open(dst).convert("RGB").crop((0, 0, 64, 64))
 check("ч/б режим: R=G=B во всех пикселях", bw.mode == "RGB" and all(r == g == b for r, g, b in bw.getdata()))
+pro = genimg.color_apply(src.convert("RGB"), {"highlights": -35, "shadows": 45, "whites": 10, "blacks": 15,
+                                                    "tint": 20, "clarity": 25, "dehaze": 30})
+check("Capture One: тона, оттенок, чёткость и дымка меняют пиксели", pro.size == src.size and pro.tobytes() != src.convert("RGB").tobytes())
+geometry_src = Image.new("RGB", (320, 240), (30, 120, 180))
+rot = genimg.transform_apply(geometry_src, {"rotate": 90, "flipx": True})
+check("геометрия: поворот и отражение", rot.size == (240, 320))
+crop = genimg.transform_apply(geometry_src, {"crop": 20})
+check("геометрия: центральная обрезка 20%", crop.size == (256, 192))
 fr = genimg.video_frame(ps[0], os.path.join(TMP, "frame.png"))
 check("стартовый кадр видео ровно 560x720", Image.open(fr).size == (560, 720))
+original = Image.new("RGB", (320, 240), (30, 120, 180))
+generated = Image.new("RGB", (160, 120), (230, 80, 60))
+mask = Image.new("L", (320, 240), 0)
+ImageDraw.Draw(mask).rectangle((140, 70, 220, 170), fill=255)
+restored = genimg.restore_edit(original, generated, mask=mask)
+check("маскированная ретушь: полный размер и оригинал вне маски", restored.size == original.size and restored.getpixel((5, 5)) == original.getpixel((5, 5)))
+check("маскированная ретушь: центр маски изменился", restored.getpixel((180, 120)) != original.getpixel((180, 120)))
+small_mask = Image.new("L", (896, 896), 0)
+ImageDraw.Draw(small_mask).ellipse((440, 390, 478, 428), fill=255)
+healed = genimg.heal_region(ps[0], small_mask)
+check("волшебная кисть: локальная текстура и нетронутый внешний пиксель", healed.size == (1500, 1100) and healed.getpixel((5, 5)) == Image.open(ps[0]).convert("RGB").getpixel((5, 5)))
+try:
+    genimg.heal_region(ps[0], mask.resize((1500, 1100)))
+    check("волшебная кисть: слишком большая область отклоняется", False)
+except ValueError:
+    check("волшебная кисть: слишком большая область отклоняется", True)
+buf = io.BytesIO(); mask_rgb = Image.new("RGB", (32, 32), (0, 0, 0)); ImageDraw.Draw(mask_rgb).rectangle((5, 5, 20, 20), fill=(255, 40, 40)); mask_rgb.save(buf, "PNG")
+decoded = gen._decode_mask("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode())
+check("data URL маски декодируется в красный канал", decoded.mode == "L" and decoded.getpixel((10, 10)) == 255 and decoded.getpixel((0, 0)) == 0)
 check("все шрифты из каталога существуют", all(os.path.isfile(os.path.join(genimg.FONT_DIR, f[1])) for f in genimg.FONTS.values()))
 open(os.path.join(TMP, "x.bin"), "wb").write(b"not an image")
 try:
@@ -314,6 +383,9 @@ try:
 
     st, d = get("/api/gen/status")
     check("status: running/engines/outdir", st == 200 and isinstance(d["running"], bool) and len(d["engines"]) >= 5 and d["outdir"])
+    with mock.patch.object(gen, "cfg", side_effect=fake_cfg):
+        st, d = get("/api/gen/log")
+    check("log: встроенный журнал ComfyUI доступен через API", st == 200 and d["ok"] and d["text"].endswith("[INFO] последняя строка"))
     st, d = get("/api/gen/schema")
     check("schema: ratios/pages/styles", st == 200 and len(d["ratios"]) == 8 and "a4l" in {p["id"] for p in d["pages"]})
     st, d = post("/api/gen/run", {"kind": "t2i", "engine": "wan", "prompt": "кот на окне"})
@@ -332,6 +404,15 @@ try:
     with urllib.request.urlopen(req, timeout=20) as r:
         d = json.loads(r.read().decode("utf-8"))
     check("upload multipart -> ok, w/h, url /file", d["ok"] and d["w"] > 0 and d["h"] > 0 and d["url"].startswith("/file?p="))
+    with urllib.request.urlopen(base + "/api/gen/download?p=" + urllib.parse.quote(up["path"]), timeout=20) as r:
+        payload = r.read()
+        disposition = r.headers.get("Content-Disposition", "")
+    check("download отдаёт настоящий attachment с исходными байтами", payload == open(up["path"], "rb").read() and "attachment" in disposition and "filename*=" in disposition)
+    try:
+        get("/api/gen/download?p=" + urllib.parse.quote("C:/Windows/win.ini"))
+        check("download чужого файла запрещён", False)
+    except urllib.error.HTTPError as e:
+        check("download чужого файла запрещён", e.code == 404)
     # (сам /file отдаёт только папки проекта/работ; в тесте gen_root перенесён во временную папку — /file здесь не проверяем)
     st, d = get("/api/gen/gallery")
     check("gallery: список", st == 200 and isinstance(d, list))

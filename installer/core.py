@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Логика установщика (без GUI и без сети): отмеченные модели -> список файлов -> план -> config.json.
 
-Пользователь ставит галочки на моделях из «веток» (база, зрение, картинки, видео) — сэтапов нет.
+Пользователь может применить готовый набор по статистике железа или вручную ставить галочки на моделях из «веток».
 Модель, которая не влезает в память (ОЗУ/VRAM) на данном железе, заблокирована (model_status).
 Используется мастером installer.py, консольными режимами (--plan/--unattended) и тестами.
 """
@@ -219,6 +219,64 @@ def default_selection(hwd):
     return msel, {"voice"}
 
 
+# ---------------------------------------------------------------- готовые наборы
+
+HARDWARE_SURVEY = {
+    "url": "https://store.steampowered.com/hwsurvey/Steam-Hardware-Software-Survey-Welcome-to-Steam",
+    "month": "ноябрь 2026",
+    "note": "Steam: 16 ГБ ОЗУ — 41,39%, 32 ГБ — 37,38%; 8 ГБ VRAM — 35,01%; 8 ядер — 29,00%. Это статистика игроков, не всех ПК.",
+}
+SETUPS = [
+    {"id": "minimum", "name": "Минимум: простой чат", "req": "4 ГБ ОЗУ · без видеокарты",
+     "desc": "Только короткие ответы LFM3-1.7B. Агентские задачи, картинки и видео не обещаем.",
+     "models": {"lfm3_17b"}, "features": set()},
+    {"id": "office", "name": "Файлы и чат", "req": "8+ ГБ ОЗУ · без видеокарты",
+     "desc": "Qwen3-4B для заметок, простых файловых задач и порядка на ПК. Работает на процессоре.",
+     "models": {"qwen3_4b"}, "features": {"voice"}},
+    {"id": "mainstream", "name": "Массовый ПК · 16/6–8", "req": "16 ГБ ОЗУ · 6–8 ГБ VRAM",
+     "desc": "Чат, зрение и SDXL-картинки. Большой мозг и видео в этот набор не входят.",
+     "models": {"qwen3_4b", "vlm_3b", "animagine"}, "features": {"voice"}},
+    {"id": "creator", "name": "Творчество · 32/8–12", "req": "32 ГБ ОЗУ · 8–12 ГБ VRAM",
+     "desc": "Мозг 35B-A3B, зрение, фотореализм, ИИ-правка и Wan-видео. На 8 ГБ VRAM часть задач медленная.",
+     "models": {"qwen3_4b", "qwen36_35b", "vlm_3b", "juggernaut", "ideogram", "wan22_i2v"}, "features": {"voice"}},
+    {"id": "studio", "name": "Студия · 64/16+", "req": "64 ГБ ОЗУ · 16+ ГБ VRAM",
+     "desc": "Qwen4-35B, точное зрение, Ideogram, FLUX и видео для регулярной тяжёлой работы.",
+     "models": {"qwen3_4b", "qwen4_35b", "vlm_7b", "ideogram", "flux_dev", "wan22_i2v"}, "features": {"voice"}},
+]
+SETUP_BY_ID = {s["id"]: s for s in SETUPS}
+
+
+def unsupported_reason(hwd):
+    ram = hwd.get("ram_gb_round") or 0
+    osinfo = hwd.get("os") or {}
+    if osinfo.get("ok") is False:
+        return "Нужна 64-разрядная Windows 10/11. На этой системе Clone Code не установится."
+    if ram < 4:
+        return "Обновите компьютер: меньше 4 ГБ ОЗУ не хватит даже на самую маленькую поддерживаемую модель и Windows."
+    cpu = (hwd.get("cpu") or {}).get("name") or ""
+    if hwmod.cpu_score(cpu) == 0.5 and ram < 8:
+        return "Этот Pentium/Celeron/Atom с малым объёмом ОЗУ не потянет Clone Code. Нужен более новый ПК с 8–16 ГБ ОЗУ; для картинок — видеокарта."
+    return ""
+
+
+def setup_status(setup_id, hwd):
+    setup = SETUP_BY_ID[setup_id]
+    blocked = [(mid, model_status(mid, hwd)[1]) for mid in sorted(setup["models"])
+               if model_status(mid, hwd)[0] == "blocked"]
+    needs_gpu = any(models.MODEL_BY_ID[mid]["kind"] in ("image", "video") for mid in setup["models"])
+    if needs_gpu and not has_discrete(hwd):
+        blocked.append(("gpu", "нужна дискретная видеокарта; без неё этот набор не рекомендуем"))
+    return {"available": not blocked and not unsupported_reason(hwd), "blocked": blocked,
+            "models_gb": sum(models.model(mid)["size"] for mid in setup["models"]) / GB}
+
+
+def recommended_setup(hwd):
+    for setup in reversed(SETUPS):
+        if setup_status(setup["id"], hwd)["available"]:
+            return setup["id"]
+    return ""
+
+
 # ---------------------------------------------------------------- пути
 
 def default_paths(hwd):
@@ -275,7 +333,12 @@ def runtime_params(brain_id, hwd, fast_id=None):
 def build_plan(opts, hwd):
     """opts: models(set id), features(set: voice, telegram), install_dir, models_dir, data_dir,
     comfy_dir (существующий или None), hf_token, tg_token. Возвращает план (dict)."""
+    unsupported = unsupported_reason(hwd)
+    if unsupported:
+        raise ValueError(unsupported)
     msel, feats, notes = normalize_selection({"models": opts.get("models"), "features": opts.get("features")}, hwd)
+    if not any(models.MODEL_BY_ID[x]["kind"] == "llm" for x in msel):
+        raise ValueError(unsupported_reason(hwd) or "Ни одна языковая модель не помещается в память этого ПК.")
     features = selection_features(msel, feats)
     install_dir = os.path.normpath(opts["install_dir"])
     models_dir = os.path.normpath(opts["models_dir"])

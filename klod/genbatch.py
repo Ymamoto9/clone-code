@@ -6,11 +6,13 @@
 с утра всё обработано.
 
 Что делает пакет (kind):
+  t2i     — отдельный промпт на каждой строке превращается в серию картинок;
   edit    — нейросеть правит каждое фото по описанию (Ideogram 4.6 либо SDXL/FLUX-модель, img2img);
             по умолчанию размер результата = размер исходника: нетронутые участки берутся из
             оригинала в полном разрешении, изменённые — увеличиваются из результата
   video   — каждое фото (или первый кадр видеофайла) оживляется в ролик Wan 2.2 по описанию движения
   color   — цветокоррекция / лёгкая ретушь без нейросети (Pillow, секунды, пиксели не перерисовываются)
+  collage — отдельная страница коллажа из каждой фотографии, без нейросети
   upscale — увеличение нейросетью (модель из ComfyUI/models/upscale_models)
 
 Ночной режим: состояние пакета — JSON-файл (пишется после каждого файла), пауза/стоп,
@@ -29,7 +31,7 @@ import time
 import urllib.parse
 import uuid
 
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageOps
 
 from .config import cfg
 from . import gen, genimg
@@ -50,8 +52,12 @@ MAX_ITEMS = 5000
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 KINDS = {
+    "t2i":     {"title": "✨ Картинки по описаниям", "short": "картинки", "prompt": True, "variants": True,
+                "comfy": True, "video_src": False},
     "edit":    {"title": "🖼 Поправить фото", "short": "правка фото", "prompt": True, "variants": True,
                 "comfy": True, "video_src": False},
+    "collage": {"title": "📇 Коллажи", "short": "коллажи", "prompt": False, "variants": False,
+                "comfy": False, "video_src": False},
     "video":   {"title": "🎬 Оживить в видео", "short": "видео", "prompt": True, "variants": True,
                 "comfy": True, "video_src": True},
     "color":   {"title": "🎛 Цвет и свет", "short": "обработка", "prompt": False, "variants": False,
@@ -210,13 +216,30 @@ def _norm_spec(spec):
         s["seed"] = int(seed) if seed not in (None, "", "random") else None
     except (TypeError, ValueError):
         s["seed"] = None
-    if kind == "edit":
+    if kind in ("t2i", "edit"):
         eng = gen.engine_by_id(s.get("engine") or "ideogram")
-        if "edit" not in eng.get("caps", []):
-            raise gen.GenError("Модель «%s» не умеет править фото — выбери другую." % eng["name"])
+        cap = "t2i" if kind == "t2i" else "edit"
+        if cap not in eng.get("caps", []):
+            raise gen.GenError("Модель «%s» не подходит для этого режима — выбери другую." % eng["name"])
         if not eng["available"]:
             raise gen.GenError("Модель «%s» не готова: нет файлов %s." % (eng["name"], ", ".join(eng["missing"])))
         s["engine"] = eng["id"]
+    if kind == "t2i":
+        ratios = {r[0] for r in gen.RATIOS}
+        s["ratio"] = s.get("ratio") if s.get("ratio") in ratios else "2:3"
+        try:
+            s["mp"] = max(0.2, min(4.0, float(s.get("mp") or eng.get("default_mp") or 0.8)))
+        except (TypeError, ValueError):
+            s["mp"] = eng.get("default_mp") or 0.8
+    if kind == "collage":
+        c = dict(s.get("collage") or {})
+        s["collage"] = {
+            "layout": c.get("layout") if c.get("layout") in genimg.LAYOUTS else "auto",
+            "style": c.get("style") if c.get("style") in genimg.STYLES and c.get("style") != "ai" else "watercolor",
+            "title": str(c.get("title") or "")[:160], "subtitle": str(c.get("subtitle") or "")[:240],
+            "format": c.get("format") if c.get("format") in genimg.PAGE else "a4l",
+            "font": c.get("font") if c.get("font") in genimg.FONTS else "segoe",
+        }
     if kind == "video":
         eng = gen.engine_by_id("wan")
         if not eng["available"]:
@@ -275,7 +298,7 @@ def estimate(spec, n_files=None):
     """Сколько займёт пакет: единицы = файлы × варианты."""
     kind = spec.get("kind") or "edit"
     fam = kind
-    if kind == "edit":
+    if kind in ("t2i", "edit"):
         try:
             fam = gen.engine_by_id(spec.get("engine") or "ideogram")["family"]
         except gen.GenError:
@@ -308,6 +331,14 @@ def scan(spec):
     """Что лежит в источнике: список файлов + счётчики + превью + оценка времени."""
     s = spec or {}
     kind = s.get("kind") or "edit"
+    if kind == "t2i":
+        prompts = [x.strip() for x in (s.get("prompt") or "").splitlines() if x.strip()][:MAX_ITEMS]
+        root = ((s.get("output") or {}).get("folder") or "").strip() or _state_dir()
+        items = [{"path": "", "rel": "", "stem": "prompt_%03d" % (i + 1), "ext": "", "type": "prompt",
+                  "size": 0, "prompt": text} for i, text in enumerate(prompts)]
+        return {"ok": True, "root": root, "items": items, "n": len(items), "images": 0, "videos": 0,
+                "heic": 0, "other_vid": 0, "unread": 0, "dropped": 0, "bytes": 0,
+                "est": estimate(s, len(items))}
     src = s.get("source") or {}
     root = (src.get("folder") or "").strip()
     files = [f for f in (src.get("files") or []) if f]
@@ -438,26 +469,21 @@ def _save_photo(im, dst, src, fmt="jpg", quality=95):
 
 
 def _restore_size(im, orig_path, blend=True):
-    """Правка нейросетью идёт по уменьшенной копии (~1,3 Мп). Возвращаем исходный размер:
-    изменённые участки — увеличенный результат, всё остальное — пиксели оригинала в полном разрешении."""
-    try:
-        orig = genimg.load(orig_path)
-    except Exception:
-        return im
-    if orig.size == im.size:
-        return im
-    big = im.resize(orig.size, Image.LANCZOS)
+    """Вернуть полное разрешение и убрать швы/шумовые артефакты вокруг правки."""
     if not blend:
-        return big
+        try:
+            orig = genimg.load(orig_path)
+            return im.resize(orig.size, Image.LANCZOS) if orig.size != im.size else im
+        except Exception:
+            return im
     try:
-        import numpy as np
-        small = orig if orig.size == im.size else orig.resize(im.size, Image.LANCZOS)
-        d = np.abs(np.asarray(im, dtype=np.int16) - np.asarray(small, dtype=np.int16)).max(axis=2)
-        mask = Image.fromarray(((d > 26) * 255).astype("uint8"))
-        mask = mask.filter(ImageFilter.GaussianBlur(max(1.5, im.size[0] / 350.0))).resize(orig.size, Image.BILINEAR)
-        return Image.composite(big, orig, mask)
+        return genimg.restore_edit(orig_path, im, keep=26)
     except Exception:
-        return big
+        try:
+            orig = genimg.load(orig_path)
+            return im.resize(orig.size, Image.LANCZOS) if orig.size != im.size else im
+        except Exception:
+            return im
 
 
 def _first_file(files):
@@ -492,7 +518,7 @@ def _finish_upscale(b, it, src_file, dst):
 
 def _prompt_for(b, it):
     """{имя} в промпте заменяется на имя файла без расширения."""
-    p = b["spec"].get("prompt") or ""
+    p = it.get("prompt") or b["spec"].get("prompt") or ""
     return p.replace("{имя}", it["stem"]).replace("{name}", it["stem"])
 
 
@@ -515,6 +541,47 @@ def _unit(b, it, j, v):
         gen._set_text(j, "Обрабатываю %s" % (it["stem"] + it["ext"]))
         im = genimg.color_apply(genimg.load(it["path"]), s.get("color") or {})
         return _save_photo(im, dst, it["path"], s["output"]["format"], s["output"]["quality"])
+    if kind == "collage":
+        c = s["collage"]
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        title = c["title"].replace("{имя}", it["stem"]).replace("{name}", it["stem"])
+        target = dst
+        if s["output"]["format"] == "jpg":
+            target = dst + ".tmp.png"
+        genimg.collage([it["path"]], target, layout=c["layout"], style=c["style"], title=title,
+                       subtitle=c["subtitle"], fmt=c["format"], font=c["font"])
+        if target != dst:
+            _save_photo(genimg.load(target), dst, it["path"], "jpg", s["output"]["quality"])
+            os.remove(target)
+        return dst
+    if kind == "t2i":
+        eng = gen.engine_by_id(s["engine"])
+        fam = eng["family"]
+        gen._unload_other_family(fam)
+        w, h = gen.fit_size(s.get("ratio"), s.get("mp"), eng.get("multiple") or 16, eng.get("max_mp") or 1.1)
+        prompt = _prompt_for(b, it)
+        negative = (s.get("negative") or eng.get("default_negative") or "").strip()
+        steps = int(s.get("steps") or eng.get("steps") or 28)
+        magic = bool(s.get("magic")) and bool(eng.get("magic"))
+        prefix = "klod_gen/" + tag
+        if fam == "ideogram":
+            g, labels, sn, ss = gen.graph_ideogram_t2i(prompt, w, h, seed, magic, prefix)
+            load_nodes = gen.IDEO_LOAD_NODES
+        elif fam == "qwen":
+            g, labels, sn, ss = gen.graph_qwen_t2i(prompt, negative, w, h, seed, steps, prefix)
+            load_nodes = ["451", "453", "480"]
+        elif fam == "flux":
+            g, labels, sn, ss = gen.graph_flux_t2i(eng, prompt, w, h, seed, steps, prefix)
+            load_nodes = ["3"]
+        else:
+            g, labels, sn, ss = gen.graph_ckpt_t2i(eng, prompt, negative, w, h, seed, steps,
+                                                  float(eng.get("cfg") or 5.0), prefix)
+            load_nodes = ["3"]
+        files, _cap = gen.submit_and_wait(g, j, labels, sn, ss, load_nodes=load_nodes)
+        src = _first_file(files)
+        if not src:
+            raise gen.GenError("ComfyUI не вернул готовый файл.")
+        return _save_photo(genimg.load(src), dst, src, s["output"]["format"], s["output"]["quality"])
     if kind == "edit":
         eng = gen.engine_by_id(s["engine"])
         fam = eng["family"]
@@ -625,6 +692,8 @@ def _reclaim(b, it):
     kind = b["spec"]["kind"]
     if kind == "edit":
         _finish_edit(b, it, src, dst)
+    elif kind == "t2i":
+        _save_photo(genimg.load(src), dst, src, b["spec"]["output"]["format"], b["spec"]["output"]["quality"])
     elif kind == "upscale":
         _finish_upscale(b, it, src, dst)
     it["out"] = (it.get("out") or []) + [dst]
@@ -663,6 +732,8 @@ def start(spec):
     s = _norm_spec(spec)
     meta = scan(s)
     if not meta["n"]:
+        if s["kind"] == "t2i":
+            raise gen.GenError("Добавь хотя бы один непустой промпт — по одному на строку.")
         raise gen.GenError("В выбранном месте нет подходящих файлов (нужны JPG, PNG, WEBP%s)."
                            % (", MP4/MOV" if s["kind"] == "video" else ""))
     if s.get("limit"):
@@ -745,7 +816,7 @@ def _item(b, it, j):
             it["pid"] = None
             gen._set_text(j, "Файл %d из %d · вариант %d из %d" % (it["i"] + 1, len(b["items"]), v, variants))
             res = None
-            if s["kind"] not in ("color",):
+            if s["kind"] not in ("color", "collage"):
                 # prompt_id появится после отправки графа: запоминаем, чтобы после перезапуска забрать результат
                 orig_post = gen._post_prompt
 
@@ -945,7 +1016,7 @@ def _write_report(b):
     errs = [x for x in b["items"] if x["status"] == "error"]
     skips = b["stats"].get("skip", 0)
     eng = ""
-    if s["kind"] == "edit":
+    if s["kind"] in ("t2i", "edit"):
         try:
             eng = " · модель: " + gen.engine_by_id(s["engine"])["name"]
         except gen.GenError:
@@ -1136,8 +1207,8 @@ def view(bid):
         cur = None
         if b.get("cur") is not None and _running(b):
             it = items[b["cur"]]
-            cur = {"i": it["i"] + 1, "n": len(items), "name": it["stem"] + it["ext"], "rel": it["rel"],
-                   "v": min(V, it["vdone"] + 1), "V": V, "thumb": _thumb_url(it["path"], 480)}
+            cur = {"i": it["i"] + 1, "n": len(items), "name": it.get("prompt") or it["stem"] + it["ext"], "rel": it["rel"],
+                   "v": min(V, it["vdone"] + 1), "V": V, "thumb": _thumb_url(it["path"], 480) if it["path"] else None}
         recent = []
         for x in reversed(items):
             for p in reversed(x["out"][-V:]):
@@ -1152,7 +1223,7 @@ def view(bid):
         out = {"ok": True, "id": b["id"], "state": b["state"], "kind": b["kind"], "title": b["title"], "units": b["units"],
                "spec": {k: s.get(k) for k in ("kind", "prompt", "negative", "engine", "variants", "color", "upscale",
                                               "orig_size", "resume", "max_errors", "pause_sec", "after", "seed", "magic",
-                                              "keep", "denoise", "limit")},
+                                              "keep", "denoise", "limit", "ratio", "mp", "collage")},
                "src_root": b.get("src_root"), "out_dir": b.get("out_dir"), "error": b["error"],
                "stats": dict(b["stats"], done=done_u),
                "pct": int(round(100.0 * done_u / b["units"])) if b["units"] else 100,
@@ -1161,7 +1232,7 @@ def view(bid):
                "cur": cur, "recent": recent, "errors": errs, "log": b["log"][-14:], "resumable": resumable,
                "engine_name": None, "job": None}
         try:
-            if s["kind"] == "edit":
+            if s["kind"] in ("t2i", "edit"):
                 out["engine_name"] = gen.engine_by_id(s["engine"])["name"]
         except gen.GenError:
             pass
@@ -1226,56 +1297,15 @@ def thumb(path, size=320):
 
 
 def pick_files(start=""):
-    """Системный диалог «выбрать несколько файлов» (фото и видео)."""
-    try:
-        import webview
-        wins = [w for w in getattr(webview, "windows", []) if w]
-        if wins:
-            res = wins[0].create_file_dialog(
-                webview.OPEN_DIALOG, directory=start or None, allow_multiple=True,
-                file_types=("Фото и видео (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.tif;*.tiff;*.mp4;*.mov;*.webm;*.m4v)",
-                            "Все файлы (*.*)"))
-            return [str(x) for x in res] if res else []
-    except Exception:
-        pass
-    ps = ("Add-Type -AssemblyName System.Windows.Forms;"
-          "$f = New-Object System.Windows.Forms.OpenFileDialog;"
-          "$f.Multiselect = $true;"
-          "$f.Filter = 'Фото и видео|*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.tif;*.tiff;*.mp4;*.mov;*.webm;*.m4v|Все файлы|*.*';"
-          + ("$f.InitialDirectory = '%s';" % start.replace("'", "''") if start else "")
-          + "if ($f.ShowDialog() -eq 'OK') { $f.FileNames | Write-Output }")
-    try:
-        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                           capture_output=True, text=True, errors="replace", timeout=1200,
-                           creationflags=NO_WINDOW)
-        return [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip() and os.path.isfile(ln.strip())]
-    except Exception:
-        return []
+    """Системный диалог «выбрать несколько файлов» поверх Clone Code."""
+    from . import windialogs
+    return windialogs.pick_files(start)
 
 
 def pick_folder(start=""):
-    """Системный диалог выбора папки с исходниками или для результатов."""
-    try:
-        import webview
-        wins = [w for w in getattr(webview, "windows", []) if w]
-        if wins:
-            res = wins[0].create_file_dialog(webview.FOLDER_DIALOG, directory=start or None)
-            return str(res[0]) if res else ""
-    except Exception:
-        pass
-    ps = ("Add-Type -AssemblyName System.Windows.Forms;"
-          "$f = New-Object System.Windows.Forms.FolderBrowserDialog;"
-          "$f.ShowNewFolderButton = $true;"
-          + ("$f.SelectedPath = '%s';" % start.replace("'", "''") if start else "")
-          + "if ($f.ShowDialog() -eq 'OK') { $f.SelectedPath | Write-Output }")
-    try:
-        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                           capture_output=True, text=True, errors="replace", timeout=1200,
-                           creationflags=NO_WINDOW)
-        folder = (r.stdout or "").strip().splitlines()
-        return folder[-1].strip() if folder else ""
-    except Exception:
-        return ""
+    """Системный диалог выбора папки поверх Clone Code; можно повторно сменить папку."""
+    from . import windialogs
+    return windialogs.pick_folder(start)
 
 
 # ====================================================================== HTTP
@@ -1310,8 +1340,9 @@ def handle_post(h, path, body):
     if act == "scan":
         meta = scan(body)
         items = meta.pop("items")
-        meta["sample"] = [{"name": it["stem"] + it["ext"], "rel": it["rel"], "video": it["type"] == "video",
-                           "thumb": _thumb_url(it["path"], 240)} for it in items[:16]]
+        meta["sample"] = [{"name": (it.get("prompt") or it["stem"] + it["ext"])[:160], "rel": it["rel"],
+                           "video": it["type"] == "video", "prompt": it["type"] == "prompt",
+                           "thumb": _thumb_url(it["path"], 240) if it["path"] else None} for it in items[:16]]
         meta["est"] = estimate(body, len(items))
         return h._json(meta)
     if act == "estimate":

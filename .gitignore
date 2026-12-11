@@ -8,6 +8,7 @@ _backups/
 installer-error.log
 vendor/промпт_движение.txt
 vendor/comfy_dir.txt
+PRIVATE_PROJECT_HANDOFF.md
 
 # Python
 .venv/
