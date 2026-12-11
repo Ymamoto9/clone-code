@@ -29,6 +29,8 @@ Endpoints:
   POST /api/stt       — голосовой ввод: сырые float32 PCM 16к mono -> {"text"} (faster-whisper ru)
   /api/gen/...        — режим «Генерация» (klod.gen): status, schema, gallery, job, preview;
                         POST start|restart|run|stop|upload|open|delete (без агента и без больших LLM)
+  /api/gen/x/...      — расширения студии (klod.genext): batch/ (пакетная обработка папки),
+                        models/ (докачка моделей), templates/ (шаблоны ComfyUI), prompts/ (мои шаблоны)
 """
 import json, os, queue, re, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -199,13 +201,19 @@ def remove_custom_model(name):
     return True, "модель «%s» удалена" % name
 
 def allowed_media_dirs():
-    return [
+    dirs = [
         cfg("comfy_output").lower(),
         os.path.join(cfg("comfy_output"), "video").lower(),
         cfg("workdir").lower(),
         projects.project_path().lower(),
         projects.data_dir().lower(),
     ]
+    try:                                   # результаты пакетной обработки могут лежать рядом с фото пользователя
+        from . import genbatch
+        dirs += genbatch.serving_dirs()
+    except Exception:
+        pass
+    return dirs
 
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mp3", ".wav", ".txt", ".py", ".js", ".json",
              ".html", ".htm"}
@@ -387,17 +395,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path.startswith("/api/gen/x/"):          # расширения студии: пакеты, докачка моделей, шаблоны
+            from . import genext
+            return genext.handle_get(self, path, parsed)
         if path.startswith("/api/gen/"):            # режим «Генерация»: картинки, правка, коллаж, видео
             from . import gen
             return gen.handle_get(self, path, parsed)
         if path == "/":
             with open(os.path.join(WEB_DIR, "index.html"), "rb") as f:
                 self._send(200, f.read())
-        elif path.startswith("/vendor/") or path in ("/style.css", "/app.js", "/gen.js", "/gen.css"):
+        elif path.startswith(("/vendor/", "/demo/")) or path in ("/style.css", "/app.js", "/gen.js", "/gen.css",
+                                                                   "/gen_ext.js", "/gen_ext.css"):
             fp = os.path.normpath(os.path.join(WEB_DIR, path.lstrip("/")))
             if not fp.startswith(WEB_DIR) or not os.path.isfile(fp):
                 return self._send(404, b"not found")
-            ct = {"js": "text/javascript", "css": "text/css"}.get(fp.rsplit(".", 1)[-1], "application/octet-stream")
+            ct = {"js": "text/javascript", "css": "text/css", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                  "png": "image/png", "webp": "image/webp", "json": "application/json"}.get(
+                      fp.rsplit(".", 1)[-1].lower(), "application/octet-stream")
             with open(fp, "rb") as f:
                 self._send(200, f.read(), ct)
         elif path == "/file":
@@ -477,6 +491,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found")
 
     def do_POST(self):
+        if self.path.startswith("/api/gen/x/"):     # расширения студии (klod.genext)
+            from . import genext
+            return genext.handle_post(self)
         if self.path.startswith("/api/gen/"):
             from . import gen
             return gen.handle_post(self)
@@ -821,6 +838,17 @@ def _apply_window_icon(icon_path, timeout=15.0):
     user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon)
     user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon)
 
+def _start_extensions():
+    """Отложенный старт расширений студии: продолжить ночной пакет, который прервал
+    перезапуск программы (если у пакета включено «продолжать после перерыва»)."""
+    time.sleep(4)
+    try:
+        from . import genbatch
+        genbatch.maybe_resume()
+    except Exception:
+        pass
+
+
 def run_server(port=8765):
     from . import server as srv
     srv_inst = ThreadingHTTPServer(("127.0.0.1", port), Handler)   # порт занят -> OSError, процесс уйдёт, никого не убив
@@ -842,6 +870,7 @@ def main():
     port = 8765
     t = threading.Thread(target=run_server, args=(port,), daemon=True)
     t.start()
+    threading.Thread(target=_start_extensions, daemon=True, name="gen-ext-start").start()
     url = "http://127.0.0.1:%d" % port
     print("Clone Code UI:", url)
     # пробуем нативное окно (pywebview), иначе браузер

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Тесты установщика без интернета и безironia железа: планы, сэтапы, сборки, config.json,
+"""Тесты установщика без интернета и без реального железа: вердикт, ветки моделей, планы, config.json,
 докачка с обрывами и проверкой sha256 (локальный HTTP-сервер), распаковка, оркестрация.
 
 Запуск:  python -m unittest discover -s installer/tests -v
@@ -27,22 +27,25 @@ for p in (INSTALLER, REPO):
 import catalog  # noqa: E402
 import core  # noqa: E402
 import install  # noqa: E402
+import models  # noqa: E402
 import tasks  # noqa: E402
 from klod import hardware as hwmod  # noqa: E402
+
+ALL_MODELS = {m["id"] for m in models.MODELS}
 
 
 def fake_hw(ram=32, vram=8, backend="cuda-12.4", variant="nvidia", gpu="NVIDIA GeForce RTX 3070 Ti"):
     g = [{"name": gpu, "vendor": "nvidia" if "nvidia" in gpu.lower() else "other", "vram_gb": vram or None,
           "integrated": False, "virtual": False, "driver": "621.40"}] if gpu else []
-    return {"os": {"name": "Windows 11", "build": 22631}, "cpu": {"name": "cpu", "cores": 8, "threads": 16},
+    return {"os": {"name": "Windows 11", "build": 22631}, "cpu": {"name": "12th Gen Intel(R) Core(TM) i5-12600K", "cores": 10, "threads": 16},
             "ram_gb": ram - 0.1, "ram_gb_round": ram, "ram_installed_gb": ram, "ram_avail_gb": ram / 2,
             "gpus": g, "gpu": gpu, "vram_gb": vram, "nvidia_driver": "621.40",
-            "llama_backend": backend, "comfy_variant": variant, "disks": [{"drive": "C:\\", "free_gb": 500, "total_gb": 1000}],
-            "tier_recommended": "standard"}
+            "llama_backend": backend, "llama_reason": "", "comfy_variant": variant, "comfy_reason": "",
+            "disks": [{"drive": "C:\\", "free_gb": 500, "total_gb": 1000, "media": "SSD"}]}
 
 
 def opts(**kw):
-    base = {"tier": "standard", "features": {"agent"}, "engines": set(),
+    base = {"models": {"qwen3_4b", "qwen36_35b"}, "features": set(),
             "install_dir": os.path.join(tempfile.gettempdir(), "cc_test", "app"),
             "models_dir": os.path.join(tempfile.gettempdir(), "cc_test", "models"),
             "data_dir": os.path.join(tempfile.gettempdir(), "cc_test", "data"), "comfy_dir": ""}
@@ -50,15 +53,38 @@ def opts(**kw):
     return base
 
 
-class TiersAndHardware(unittest.TestCase):
-    def test_recommend_tier(self):
-        for ram, vram, want in ((8, 0, "lite"), (16, 8, "lite"), (24, 12, "lite"), (32, 0, "standard"),
-                                (32, 8, "standard"), (32, 24, "standard"), (32, 32, "ultra"), (64, 48, "ultra"), (128, 0, "standard")):
-            self.assertEqual(hwmod.recommend_tier(fake_hw(ram, vram))["id"], want, (ram, vram))
-        self.assertEqual(hwmod.tier_gaps(hwmod.tier_by_id("standard"), fake_hw(16, 8)),
-                         ["ОЗУ 15.9 ГБ — нужно 32 ГБ"])
-        self.assertEqual(hwmod.tier_gaps(hwmod.tier_by_id("ultra"), fake_hw(32, 8)), ["VRAM 8 ГБ — нужно 32 ГБ"])
-        self.assertEqual(hwmod.tier_gaps(hwmod.tier_by_id("lite"), fake_hw(8, 0)), [])
+class HardwareAndVerdict(unittest.TestCase):
+    def test_verdict_levels(self):
+        for ram, vram, want in ((4, 0, 0), (8, 0, 0), (8, 6, 1), (12, 8, 1), (16, 0, 1), (16, 6, 2), (32, 8, 3),
+                                (64, 16, 4), (96, 24, 5), (256, 32, 5), (32, 24, 3), (64, 8, 3)):
+            self.assertEqual(hwmod.potential(fake_hw(ram, vram, gpu=("NVIDIA GeForce RTX 4090" if vram else "")))["level"], want, (ram, vram))
+        P = hwmod.potential(fake_hw(4, 0, gpu=""))
+        self.assertEqual(P["name"], "Ниже минимума")
+        self.assertTrue(any("калькулятор" in x for x in P["points"]), P["points"])
+        self.assertTrue(any("Картинки — нет" in x for x in P["points"]))
+        P5 = hwmod.potential(fake_hw(256, 32))
+        self.assertEqual(P5["name"], "Топ")
+        self.assertTrue(all("{" not in x and "}" not in x for x in P5["points"]), "незаполненные шаблоны в тексте вердикта")
+        for ram, vram, gpu in ((4, 0, ""), (8, 6, "NVIDIA GeForce GTX 1060 6GB"), (16, 0, ""), (32, 8, ""), (96, 24, "")):
+            for x in hwmod.potential(fake_hw(ram, vram, gpu=gpu))["points"]:
+                self.assertNotIn("{", x)
+        P = hwmod.potential(fake_hw(32, 8))
+        self.assertTrue(any("Qwen4-35B" in x for x in P["points"]))          # конкретика, а не общие слова
+        low_disk = fake_hw(32, 8)
+        low_disk["disks"] = [{"drive": "C:\\", "free_gb": 40, "total_gb": 100, "media": "HDD"}]
+        pts = " ".join(hwmod.potential(low_disk)["points"])
+        self.assertIn("40 ГБ", pts)
+        self.assertIn("SSD не найден", pts)
+
+    def test_cpu_score(self):
+        cs = hwmod.cpu_score
+        self.assertEqual(cs("12th Gen Intel(R) Core(TM) i5-12600K"), 2.3)
+        self.assertEqual(cs("Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz"), 1.8)
+        self.assertEqual(cs("AMD Ryzen 9 7950X 16-Core Processor"), 3.3)
+        self.assertEqual(cs("AMD Ryzen 3 3200G with Radeon Vega Graphics"), 1.2)
+        self.assertEqual(cs("Intel(R) Celeron(R) CPU N3450 @ 1.10GHz"), 0.5)
+        self.assertEqual(cs("Intel(R) Core(TM) Ultra 7 265K"), 2.7)
+        self.assertIsNone(cs("Intel64 Family 6 Model 158 Stepping 10"))
 
     def test_backends(self):
         def g(name, driver="621.40"):
@@ -120,72 +146,150 @@ class TiersAndHardware(unittest.TestCase):
 
     def test_detect_structure(self):
         hw = hwmod.detect()
-        for k in ("os", "cpu", "ram_gb", "ram_gb_round", "gpus", "disks", "llama_backend", "comfy_variant", "tier_recommended"):
+        for k in ("os", "cpu", "ram_gb", "ram_gb_round", "gpus", "disks", "llama_backend", "comfy_variant"):
             self.assertIn(k, hw)
         self.assertTrue(hw["ram_gb"] > 0)
         self.assertTrue(len(hwmod.summary(hw)) >= 6)
+        P = hwmod.potential(hw)
+        self.assertTrue(0 <= P["level"] <= 5 and P["name"] and P["points"])
+
+    def test_no_tiers_left(self):
+        """Сэтапов больше нет: выбор — только галочки на моделях."""
+        self.assertFalse(hasattr(hwmod, "TIERS"))
+        src = open(os.path.join(INSTALLER, "installer.py"), encoding="utf-8").read()
+        for bad in ("V[\"tier\"]", "_pg_tier", "_render_tiers", "V[\"engine\"]", "_render_features"):
+            self.assertNotIn(bad, src, bad)
+
+
+class Catalog(unittest.TestCase):
+    def test_every_model_has_files_facts_and_engine(self):
+        ids = [m["id"] for m in models.MODELS]
+        self.assertEqual(len(ids), len(set(ids)), "повторяющиеся id моделей")
+        for m in models.MODELS:
+            self.assertGreater(len(m["items"]), 0, m["id"])
+            for iid in m["items"]:
+                self.assertIn(iid, catalog.SPECS, "%s: нет файла %s" % (m["id"], iid))
+                self.assertTrue(catalog.item(iid)["size"] > 0, "%s: не заполнен размер %s" % (m["id"], iid))
+                self.assertEqual(len(catalog.item(iid)["sha256"]), 64, "%s: нет sha256 у %s" % (m["id"], iid))
+            self.assertTrue(m.get("what") and m.get("best") and m.get("vendor"), m["id"])
+            self.assertIn(m["branch"], {b["id"] for b in models.BRANCHES}, m["id"])
+            if m["kind"] == "image":
+                self.assertIn(m["engine"], catalog.ENGINE_ITEMS, m["id"])
+                self.assertEqual(catalog.ENGINE_ITEMS[m["engine"]], [i for i in m["items"] if catalog.SPECS[i].get("engine")], m["id"])
+            if m["kind"] == "llm":
+                self.assertIn(m["role"], ("fast", "brain"))
+            f = models.facts().get(m["id"]) or {}
+            self.assertTrue(f.get("censor"), "%s: не указана цензура" % m["id"])
+            self.assertIn(f.get("censor_level"), ("none", "light", "moderate", "strict", "unknown"), m["id"])
+            self.assertTrue(f.get("src"), "%s: нет источников" % m["id"])
+            if m.get("tested") and m["kind"] != "image":       # картинки-финеты SDXL в аренах не участвуют
+                self.assertTrue(f.get("bench") or f.get("probe"), "%s: у проверенной модели должны быть оценки" % m["id"])
+        # каждая ветка, кроме «Ещё», содержит модели; картинок и базы — много
+        self.assertGreaterEqual(len(models.models_of("base")), 8)
+        self.assertGreaterEqual(len(models.models_of("image")), 6)
+        self.assertEqual([m["id"] for m in models.MODELS if m["kind"] == "video"], ["wan22_i2v"])
+
+    def test_gen_engines_match_catalog(self):
+        src = open(os.path.join(REPO, "klod", "gen.py"), encoding="utf-8").read()
+        for eid in catalog.ENGINE_ITEMS:
+            self.assertIn('"id": "%s"' % eid, src, "в klod/gen.py нет движка %s" % eid)
 
 
 class Plans(unittest.TestCase):
-    def test_lite_agent_only_downloads_nothing_extra(self):
-        plan = core.build_plan(opts(tier="lite", features={"agent"}), fake_hw(16, 4))
+    def test_small_agent_only_downloads_nothing_extra(self):
+        plan = core.build_plan(opts(models={"qwen3_4b"}), fake_hw(16, 4))
         ids = plan["order"]
         self.assertIn("llm_fast", ids)
-        self.assertNotIn("llm_brain", ids)
-        self.assertFalse(any(i.startswith("vlm_") or i.startswith("comfy_") or i.startswith("wan_") for i in ids))
+        for i in ("llm_brain", "llm_gemma4_26b", "vlm_3b", "comfy_nvidia", "ckpt_animagine", "wan_high", "ffmpeg"):
+            self.assertNotIn(i, ids, i)
         self.assertEqual(plan["llama_backend"], "cuda-12.4")
         self.assertIn("llama_cuda-12.4-cudart", ids)
-        self.assertEqual(plan["ngl"], 999)
+        self.assertEqual((plan["brain"], plan["fast"]), ("qwen3_4b", "qwen3_4b"))
+        self.assertEqual(plan["runtime"], {"n_ctx": 16384, "ngl": 999, "cpu_moe": False, "fast_ctx": 16384})
+        self.assertEqual(plan["features"], {"agent"})
         self.assertAlmostEqual(plan["download_gb"] * tasks.GB, sum(plan["items"][i]["size"] for i in ids), places=3)
+        self.assertEqual(plan["download_by_feature"]["image"], 0)
 
-    def test_standard_everything(self):
-        feats = {"agent", "vision", "image", "video", "voice", "telegram"}
-        engs = {"animagine", "noobai", "ideogram", "qwen"}
-        plan = core.build_plan(opts(features=feats, engines=engs), fake_hw())
+    def test_everything(self):
+        plan = core.build_plan(opts(models=set(ALL_MODELS), features={"voice", "telegram"}), fake_hw(64, 24))
         ids = plan["order"]
         self.assertEqual(ids.count("te_qwen3vl"), 1, "общий текст-энкодер качается один раз")
-        for i in ("llm_brain", "vlm_7b", "vlm_7b_mmproj", "comfy_nvidia", "ckpt_animagine", "ckpt_noobai",
-                  "ideo_dm", "ideo_vae", "ideo_magic", "qwen_dm", "qwen_vae", "wan_high", "wan_low", "wan_te",
-                  "wan_vae", "wan_lora_high", "wan_lora_low", "ffmpeg", "node_ComfyUI-GGUF", "node_ComfyUI-WanLightx2vScheduler"):
+        for i in ("llm_brain", "llm_qwen4_35b", "llm_qwen4_35b_iq3_p1", "llm_qwen4_35b_iq3_p2", "llm_minicpm5_15b", "llm_gemma4_26b",
+                  "llm_gemma4_12b", "llm_lfm3_17b", "vlm_7b", "vlm_7b_mmproj", "comfy_nvidia", "ckpt_animagine", "ckpt_noobai",
+                  "ckpt_sdxl_base", "ckpt_juggernaut", "flux_schnell_fp8", "flux_dev_fp8", "ideo_dm", "ideo_vae", "ideo_magic",
+                  "qwen_dm", "qwen_vae", "wan_high", "wan_low", "wan_te", "wan_vae", "wan_lora_high", "wan_lora_low", "ffmpeg",
+                  "node_ComfyUI-GGUF", "node_ComfyUI-WanLightx2vScheduler"):
             self.assertIn(i, ids, i)
+        self.assertEqual(len(ids), len(set(ids)))
+        engine_items = sum(plan["items"][i]["size"] for i in ids if i in ("uv", "ffmpeg") or i.startswith(("llama_", "comfy_")))
+        self.assertAlmostEqual(sum(plan["download_by_model"].values()) * tasks.GB + engine_items, plan["download_gb"] * tasks.GB, places=3)
         self.assertAlmostEqual(sum(plan["download_by_feature"].values()), plan["download_gb"], places=5)
-        self.assertAlmostEqual(plan["download_by_feature"]["video"], 23.38, places=1)
+        self.assertEqual(plan["models"], ALL_MODELS, "на 64 ГБ ОЗУ и 24 ГБ VRAM доступно всё")
         titles = [s["id"] for s in plan["steps"]]
         for s in ("python", "app", "config", "shortcuts", "llama", "llm", "vlm", "comfy", "nodes", "models_image", "models_video"):
             self.assertIn(s, titles, s)
         items_in_steps = [i for s in plan["steps"] for i in s["items"]]
         self.assertEqual(sorted(items_in_steps), sorted(ids), "каждый файл ровно в одном шаге")
+        fit = core.disk_fit(plan)
+        self.assertTrue(fit["total_gb"] > plan["download_gb"], "на диске всегда больше, чем скачать (архивы, программа, запас)")
 
     def test_only_images_means_only_image_models(self):
-        plan = core.build_plan(opts(tier="lite", features={"agent", "image"}, engines={"animagine"}), fake_hw(16, 8))
+        plan = core.build_plan(opts(models={"animagine"}), fake_hw(16, 8))
         ids = plan["order"]
         self.assertIn("ckpt_animagine", ids)
         self.assertIn("comfy_nvidia", ids)
-        for i in ("wan_high", "wan_te", "ideo_dm", "qwen_dm", "ckpt_noobai", "vlm_7b", "llm_brain", "ffmpeg", "node_ComfyUI-GGUF"):
+        self.assertIn("llm_fast", ids, "без языковой модели агент не работает")
+        self.assertTrue(any("Без языковой модели" in n for n in plan["notes"]))
+        for i in ("wan_high", "wan_te", "ideo_dm", "qwen_dm", "ckpt_noobai", "vlm_7b", "llm_brain", "ffmpeg", "node_ComfyUI-GGUF", "flux_dev_fp8"):
             self.assertNotIn(i, ids, i)
         self.assertEqual(plan["download_by_feature"]["video"], 0)
         self.assertEqual(plan["download_by_feature"]["vision"], 0)
 
     def test_video_needs_image_and_nodes(self):
-        plan = core.build_plan(opts(features={"agent", "video"}, engines=set()), fake_hw())
+        plan = core.build_plan(opts(models={"wan22_i2v"}), fake_hw())
         self.assertEqual(plan["features"], {"agent", "image", "video"})
+        self.assertIn("animagine", plan["models"])
         self.assertIn("node_ComfyUI-GGUF", plan["order"])
         self.assertIn("comfy_nvidia", plan["order"])
         self.assertTrue(plan["need_nodes_pip"])
+        self.assertTrue(any("Для видео нужна модель картинок" in n for n in plan["notes"]))
 
     def test_blocked_by_hardware(self):
         hw = fake_hw(16, 4)
-        feats, engs, notes = core.normalize_selection({"tier": "lite", "features": {"agent", "image", "video"}, "engines": {"ideogram", "animagine"}}, hw)
-        self.assertNotIn("video", feats)
-        self.assertNotIn("ideogram", engs)
-        self.assertIn("animagine", engs)
-        self.assertTrue(any("Видео недоступно" in n for n in notes))
-        self.assertTrue(any("Ideogram" in n for n in notes))
-        self.assertEqual(core.engine_status("ideogram", fake_hw(16, 24))[0], "ok")      # 24 ГБ VRAM хватает без ОЗУ
-        self.assertEqual(core.video_status(fake_hw(32, 8))[0], "warn")
-        self.assertEqual(core.video_status(fake_hw(32, 12))[0], "ok")
-        self.assertEqual(core.engine_status("animagine", fake_hw(32, 4))[0], "warn")
-        self.assertEqual(core.engine_status("ideogram", fake_hw(32, 4))[0], "blocked")
+        msel, feats, notes = core.normalize_selection({"models": {"ideogram", "animagine", "wan22_i2v", "qwen4_35b", "qwen36_35b"}}, hw)
+        for gone, name in (("ideogram", "Ideogram 4.6"), ("wan22_i2v", "Wan 2.2"), ("qwen4_35b", "Qwen4-35B-A3B"), ("qwen36_35b", "Qwen3.6-35B-A3B")):
+            self.assertNotIn(gone, msel, gone)
+            self.assertTrue(any(n.startswith(name) and "недоступна" in n for n in notes), (name, notes))
+        self.assertIn("animagine", msel)
+        self.assertIn("qwen3_4b", msel)
+        st = core.model_status
+        self.assertEqual(st("ideogram", fake_hw(16, 24))[0], "ok")          # 24 ГБ VRAM — энкодер в видеопамяти
+        self.assertEqual(st("wan22_i2v", fake_hw(32, 8))[0], "warn")
+        self.assertEqual(st("wan22_i2v", fake_hw(32, 12))[0], "ok")
+        self.assertEqual(st("animagine", fake_hw(32, 4))[0], "warn")
+        self.assertEqual(st("ideogram", fake_hw(32, 4))[0], "blocked")
+        self.assertEqual(st("flux_schnell", fake_hw(32, 4))[0], "blocked")
+        self.assertEqual(st("flux_schnell", fake_hw(32, 8))[0], "warn")
+        # языковые: не влезают в ОЗУ — blocked; большая без видеокарты — warn (но доступна, если ОЗУ хватает)
+        self.assertEqual(st("qwen36_35b", fake_hw(16, 8))[0], "blocked")
+        self.assertEqual(st("qwen36_35b", fake_hw(32, 8))[0], "warn")
+        self.assertEqual(st("qwen36_35b", fake_hw(64, 0, gpu=""))[0], "warn")
+        self.assertEqual(st("qwen36_35b", fake_hw(32, 0, gpu=""))[0], "warn")     # влезает в ОЗУ, но без видеокарты
+        self.assertEqual(st("qwen4_35b", fake_hw(32, 8))[0], "blocked")
+        self.assertEqual(st("qwen4_35b_iq3", fake_hw(32, 8))[0], "warn")
+        self.assertEqual(st("qwen4_35b", fake_hw(64, 24))[0], "ok")
+        self.assertEqual(st("vlm_7b", fake_hw(8, 8))[0], "blocked")
+        self.assertEqual(st("lfm3_17b", fake_hw(4, 0, gpu=""))[0], "ok")
+        self.assertEqual(st("qwen3_4b", fake_hw(4, 0, gpu=""))[0], "blocked")
+        # совсем слабая машина: картинки только на процессоре и только если ОЗУ >= 8
+        cpu = fake_hw(4, 0, gpu="")
+        self.assertEqual(st("animagine", cpu)[0], "blocked")
+        self.assertEqual(st("animagine", fake_hw(16, 0, gpu=""))[0], "warn")
+        self.assertIn("процессор", st("animagine", fake_hw(16, 0, gpu=""))[1])
+        self.assertEqual(st("qwen3_4b", fake_hw(8, 6))[0], "ok")
+        self.assertEqual(st("animagine", fake_hw(8, 6))[0], "warn")     # 6 ГБ VRAM — работает, но медленнее
+        self.assertEqual(st("animagine", fake_hw(8, 8))[0], "ok")
+        self.assertEqual(st("wan22_i2v", fake_hw(8, 6))[0], "blocked")
 
     def test_existing_comfy_and_bad_path(self):
         tmp = tempfile.mkdtemp()
@@ -194,7 +298,7 @@ class Plans(unittest.TestCase):
             os.makedirs(os.path.join(tmp, "python_embeded"))
             open(os.path.join(tmp, "ComfyUI", "main.py"), "w").close()
             open(os.path.join(tmp, "python_embeded", "python.exe"), "w").close()
-            plan = core.build_plan(opts(features={"agent", "image"}, engines={"animagine"}, comfy_dir=tmp), fake_hw())
+            plan = core.build_plan(opts(models={"qwen3_4b", "animagine"}, comfy_dir=tmp), fake_hw())
             self.assertTrue(plan["comfy_existing"])
             self.assertNotIn("comfy_nvidia", plan["order"])
             self.assertEqual(plan["items"]["ckpt_animagine"]["final_path"], os.path.join(tmp, "ComfyUI", "models", "checkpoints", "animagine-xl-4.0.safetensors"))
@@ -204,25 +308,68 @@ class Plans(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_cpu_only_machine(self):
-        plan = core.build_plan(opts(tier="lite"), fake_hw(16, 0, backend="cpu", variant="nvidia", gpu=""))
+        plan = core.build_plan(opts(models={"qwen3_4b"}), fake_hw(16, 0, backend="cpu", gpu=""))
         self.assertIn("llama_cpu", plan["order"])
         self.assertNotIn("llama_cpu-cudart", plan["order"])
-        self.assertEqual(plan["ngl"], 0)
+        self.assertEqual(plan["runtime"]["ngl"], 0)
 
-    def test_path_problems(self):
+    def test_roles_and_runtime(self):
+        plan = core.build_plan(opts(models={"gemma4_26b", "qwen3_4b", "minicpm5_15b", "lfm3_17b"}), fake_hw())
+        self.assertEqual((plan["brain"], plan["fast"]), ("gemma4_26b", "qwen3_4b"))
+        self.assertEqual(sorted(plan["custom"]), ["lfm3_17b", "minicpm5_15b"])
+        plan = core.build_plan(opts(models={"lfm3_17b", "qwen36_35b", "vlm_7b"}), fake_hw(64, 48))
+        self.assertEqual((plan["brain"], plan["fast"]), ("qwen36_35b", "lfm3_17b"))
+        self.assertEqual(plan["custom"], [])
+        self.assertEqual((plan["runtime"]["n_ctx"], plan["runtime"]["cpu_moe"], plan["runtime"]["ngl"]), (65536, False, 999))
+        plan = core.build_plan(opts(models={"qwen36_35b"}), fake_hw())
+        self.assertEqual((plan["brain"], plan["fast"]), ("qwen36_35b", None))
+        self.assertEqual((plan["runtime"]["n_ctx"], plan["runtime"]["cpu_moe"]), (32768, True))
+        plan = core.build_plan(opts(models={"qwen36_35b"}), fake_hw(32, 2))
+        self.assertEqual(plan["runtime"]["ngl"], 0)
+        plan = core.build_plan(opts(models={"qwen4_35b"}), fake_hw(128, 32))
+        self.assertEqual((plan["runtime"]["n_ctx"], plan["runtime"]["cpu_moe"]), (65536, False))
+
+    def test_default_selection_follows_hardware(self):
+        msel, feats = core.default_selection(fake_hw())
+        self.assertEqual(msel, {"qwen3_4b", "qwen36_35b", "vlm_3b", "animagine"})
+        self.assertEqual(feats, {"voice"})
+        msel, _ = core.default_selection(fake_hw(8, 0, gpu=""))
+        self.assertEqual(msel, {"qwen3_4b"}, "без видеокарты по умолчанию не подкладываем зрение и картинки на процессоре")
+        msel, _ = core.default_selection(fake_hw(16, 6))
+        self.assertEqual(msel, {"qwen3_4b", "vlm_3b"}, "16 ГБ ОЗУ: мозг не влезает; зрение без предупреждений — подкладываем, картинки с предупреждением — нет")
+        msel, _ = core.default_selection(fake_hw(4, 0, gpu=""))
+        self.assertEqual(msel, {"lfm3_17b"}, "на 4 ГБ ОЗУ остаётся только крошечная модель")
+        for mid in msel:
+            self.assertNotEqual(core.model_status(mid, fake_hw(8, 0, gpu=""))[0], "blocked")
+
+    def test_path_problems_and_disk_fit(self):
         plan = core.build_plan(opts(), fake_hw())
         self.assertTrue(core.path_problems("install_dir", "C:\\", plan))
         self.assertTrue(core.path_problems("install_dir", "relative\\path", plan))
         self.assertTrue(core.path_problems("install_dir", "", plan))
         tmp = tempfile.gettempdir()
+        fit = core.disk_fit(dict(plan, models_dir=os.path.join(tmp, "cc"), install_dir=os.path.join(tmp, "cc")))
+        for k in ("models_gb", "need_models_gb", "program_gb", "py_gb", "free_models", "free_program", "free_py",
+                  "drive_models", "drive_program", "ok_models", "ok_program", "ok_py", "fits", "missing_gb", "total_gb"):
+            self.assertIn(k, fit)
+        self.assertEqual(fit["fits"], fit["ok_models"] and fit["ok_program"] and fit["ok_py"])
         probs = core.path_problems("models_dir", os.path.join(tmp, "cc"), plan)
-        self.assertEqual(bool(probs), core.free_gb(tmp) < plan["disk_models_gb"] + 2)
+        self.assertEqual(bool(probs), not fit["ok_models"])
         self.assertEqual(core.path_problems("data_dir", os.path.join(tmp, "cc"), plan), [])
+        # не хватает места — план не проходит и ошибка понятная
+        fake = dict(fit, ok_models=False)
+        try:
+            real = core.free_gb
+            core.free_gb = lambda p: 0.0
+            probs = core.path_problems("models_dir", os.path.join(tmp, "cc"), plan)
+            self.assertTrue(probs and "свободно" in probs[0] and "уберите модели" in probs[0], probs)
+        finally:
+            core.free_gb = real
 
 
 class Config(unittest.TestCase):
     def test_fresh_config(self):
-        plan = core.build_plan(opts(features={"agent", "vision", "image", "video", "telegram"}, engines={"animagine"}, tg_token="123:ABC"), fake_hw())
+        plan = core.build_plan(opts(models={"qwen3_4b", "qwen36_35b", "vlm_3b", "animagine", "wan22_i2v"}, features={"telegram"}, tg_token="123:ABC"), fake_hw())
         cfg = core.make_config(plan)
         self.assertTrue(os.path.isabs(cfg["llama_server"]))
         self.assertTrue(cfg["llama_server"].endswith(os.path.join("llama.cpp", "llama-server.exe")))
@@ -236,41 +383,45 @@ class Config(unittest.TestCase):
         self.assertEqual(cfg["features"], {"agent": True, "vision": True, "image": True, "video": True, "voice": False, "telegram": True})
         self.assertEqual(cfg["projects"]["main"]["path"], plan["data_dir"])
         self.assertFalse(cfg["telegram_public"])
-        self.assertEqual(cfg["installed"]["tier"], "standard")
+        self.assertEqual(cfg["installed"]["models"], sorted(["qwen3_4b", "qwen36_35b", "vlm_3b", "animagine", "wan22_i2v"]))
+        self.assertEqual(cfg["installed"]["brain"], "Qwen3.6-35B-A3B")
+        self.assertEqual(cfg["installed"]["fast"], "Qwen3-4B-Instruct-2507")
+        self.assertNotIn("tier", cfg["installed"])
+        self.assertEqual(cfg["custom_models"], {})
 
-    def test_lite_config_and_small_vram(self):
-        plan = core.build_plan(opts(tier="lite"), fake_hw(16, 2))
+    def test_small_config_custom_models_and_big_vram(self):
+        plan = core.build_plan(opts(models={"qwen3_4b", "vlm_7b"}), fake_hw())
         cfg = core.make_config(plan)
-        self.assertEqual(cfg["brain_model"], cfg["fast_model"], "лёгкий сэтап: мозг = быстрая модель")
-        self.assertEqual(cfg["vlm_model"], "")
-        self.assertEqual(cfg["vlm_mmproj"], "")
+        self.assertEqual(cfg["brain_model"], cfg["fast_model"], "одна модель: мозг = быстрая")
+        self.assertIn("Qwen2.5-VL-7B", cfg["vlm_model"])
         self.assertEqual(cfg["image_checkpoint"], "")
         self.assertEqual(cfg["n_ctx"], 16384)
-        self.assertEqual(cfg["ngl"], 0)
-        plan = core.build_plan(opts(tier="lite", features={"agent", "vision"}), fake_hw(16, 6))
+        self.assertFalse(cfg["brain_cpu_moe"])
+        self.assertFalse(cfg["features"]["image"])
+        plan = core.build_plan(opts(models={"gemma4_26b", "qwen3_4b", "minicpm5_15b"}), fake_hw())
         cfg = core.make_config(plan)
-        self.assertIn("Qwen2.5-VL-3B", cfg["vlm_model"])
-        self.assertEqual(cfg["ngl"], 999)
-        plan = core.build_plan(opts(tier="ultra"), fake_hw(64, 48))
-        self.assertFalse(core.make_config(plan)["brain_cpu_moe"])
-        self.assertEqual(core.make_config(plan)["n_ctx"], 65536)
+        self.assertEqual(list(cfg["custom_models"]), ["MiniCPM5-15B-A2.5B"])
+        self.assertTrue(os.path.isfile(cfg["custom_models"]["MiniCPM5-15B-A2.5B"]) or cfg["custom_models"]["MiniCPM5-15B-A2.5B"].endswith("MiniCPM5-15B-A2.5B-Q4_K_M.gguf"))
+        self.assertEqual(cfg["features"]["vision"], False)
+        plan = core.build_plan(opts(models={"qwen4_35b"}), fake_hw(128, 32))
+        cfg = core.make_config(plan)
+        self.assertFalse(cfg["brain_cpu_moe"])
+        self.assertEqual(cfg["n_ctx"], 65536)
+        self.assertEqual(cfg["fast_model"], "", "быстрая модель не отмечена — агент работает только на мозге")
 
     def test_merge_keeps_personal(self):
         plan = core.build_plan(opts(), fake_hw())
         fresh = core.make_config(plan)
         old = dict(fresh, telegram_token="T", owner_id=42, telegram_public=True, model_mode="brain",
                    projects={"main": {"path": "x"}, "work": {"path": "y"}}, active_project="work", brain_model="OLD")
-        out = core.merge_config(old, fresh)
+        out = core.merge_config(old, core.make_config(core.build_plan(opts(models={"qwen3_4b"}), fake_hw())))
         self.assertEqual(out["telegram_token"], "T")
         self.assertEqual(out["owner_id"], 42)
-        self.assertTrue(out["telegram_public"])
-        self.assertEqual(out["model_mode"], "brain")
+        self.assertEqual(out["projects"], old["projects"])
         self.assertEqual(out["active_project"], "work")
-        self.assertEqual(out["brain_model"], fresh["brain_model"], "пути моделей — из нового плана")
-        self.assertEqual(out["features"], fresh["features"])
+        self.assertNotEqual(out["brain_model"], "OLD", "пути моделей — из нового плана")
+        self.assertFalse(out["features"]["vision"], "функции — из нового плана")
 
-
-# ---------------------------------------------------------------- локальный сервер для докачки
 
 class RangeHandler(http.server.BaseHTTPRequestHandler):
     payload = b""
@@ -585,7 +736,7 @@ class Orchestration(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_full_run_offline(self):
-        plan = core.build_plan(opts(tier="lite", features={"agent", "vision", "image"}, engines={"animagine"},
+        plan = core.build_plan(opts(models={"qwen3_4b", "vlm_3b", "animagine"},
                                    install_dir=os.path.join(self.tmp, "app"), models_dir=os.path.join(self.tmp, "models"),
                                    data_dir=os.path.join(self.tmp, "data"), tg_token=""), fake_hw(16, 8))
         inst = install.Installer(plan, ui=install.NullUI(), options={"shortcuts_desktop": False, "shortcuts_startmenu": False})
@@ -628,10 +779,10 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(self.ex[0], "uv")
         self.assertEqual(self.ex[1], "python")
         self.assertEqual(self.ex[2:], ["llama.cpp", "llama.cpp", "ComfyUI"])
-        # «только картинки» = только движок ComfyUI + одна выбранная модель (+ агент и зрение сэтапа)
+        # отмечены агент + зрение + одна модель картинок — скачано только это
         self.assertEqual([d for d in self.dl if not d.startswith("_dl_")], ["Huihui-Qwen3-4B-Instruct-2507-abliterated-Q4_K_M.gguf",
                                    "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf", "mmproj-f16.gguf", "animagine-xl-4.0.safetensors"])
-        self.assertFalse(any(n.startswith("Wan") or "ideogram" in n or "35B" in n for n in self.dl))
+        self.assertFalse(any(n.startswith("Wan") or "ideogram" in n or "35B" in n or "flux" in n for n in self.dl))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "app", "klod.py")))
         self.assertTrue(os.path.isdir(os.path.join(self.tmp, "app", "web")))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "app", "vendor", "make_video.py")))
@@ -639,17 +790,18 @@ class Orchestration(unittest.TestCase):
         self.assertFalse(os.path.isfile(os.path.join(self.tmp, "app", "tests", "x")))
         with open(os.path.join(self.tmp, "app", "config.json"), encoding="utf-8") as f:
             cfg = json.load(f)
-        self.assertEqual(cfg["installed"]["tier"], "lite")
+        self.assertEqual(cfg["installed"]["models"], ["animagine", "qwen3_4b", "vlm_3b"])
+        self.assertNotIn("tier", cfg["installed"])
         self.assertTrue(cfg["features"]["image"])
         self.assertFalse(cfg["features"]["voice"])
         self.assertTrue(os.path.isdir(os.path.join(self.tmp, "data", "sessions")))
         self.assertTrue(os.path.isdir(os.path.join(self.tmp, "models", "ComfyUI", "ComfyUI_windows_portable", "ComfyUI", "models", "loras")))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "app", "Uninstall Clone Code.bat")))
-        self.assertEqual(res["tier"], "Базовый")
+        self.assertEqual(res["models"], ["animagine", "qwen3_4b", "vlm_3b"])
         self.assertEqual(res["features"], ["agent", "image", "vision"])
 
     def test_rerun_skips_existing(self):
-        plan = core.build_plan(opts(tier="lite", features={"agent"}, install_dir=os.path.join(self.tmp, "app"),
+        plan = core.build_plan(opts(models={"qwen3_4b"}, install_dir=os.path.join(self.tmp, "app"),
                                    models_dir=os.path.join(self.tmp, "models"), data_dir=os.path.join(self.tmp, "data")), fake_hw(16, 8))
         inst = install.Installer(plan, ui=install.NullUI(), options={"shortcuts_desktop": False, "shortcuts_startmenu": False})
         seen = []

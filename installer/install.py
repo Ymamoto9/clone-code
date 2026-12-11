@@ -114,8 +114,8 @@ class Installer:
         p = self.plan
         return {
             "install_dir": p["install_dir"], "models_dir": p["models_dir"], "data_dir": p["data_dir"],
-            "comfy_dir": p["comfy_dir"], "tier": p["tier"]["name"], "features": sorted(p["features"]),
-            "engines": sorted(p["engines"]), "downloaded_gb": self.downloaded / tasks.GB,
+            "comfy_dir": p["comfy_dir"], "models": sorted(p["models"]), "features": sorted(p["features"]),
+            "downloaded_gb": self.downloaded / tasks.GB,
             "skipped": self.skipped, "files_done": self.files_done, "warnings": self.warnings,
             "seconds": time.time() - self.started, "llama_backend": p["llama_backend"],
             "tg_token_set": bool(p.get("tg_token")),
@@ -215,7 +215,8 @@ class Installer:
                   os.path.join(cfg["workdir"], "downloads"), os.path.join(cfg["workdir"], "cron"),
                   os.path.join(cfg["workdir"], "cron", "results")):
             os.makedirs(d, exist_ok=True)
-        self.log("ok", "config.json записан (сэтап «%s», функции: %s)" % (p["tier"]["name"], ", ".join(sorted(p["features"]))))
+        self.log("ok", "config.json записан (модели: %s; функции: %s)" % (
+            core.model_names(p["models"]), ", ".join(sorted(p["features"]))))
 
     def step_python(self, st):
         self.python_exe = tasks.setup_python(self.uv_exe(), self.plan["install_dir"], log=self.log, cancel=self.cancel)

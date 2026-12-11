@@ -174,6 +174,96 @@
    "url": "https://huggingface.co/luoruikun/Wan2.2-I2V_DR34ML4Y-LoRA/resolve/main/DR34ML4Y_I2V_14B_LOW_V2.safetensors",
    "size": 306807976,
    "sha256": "066ee4bfafb685c85f08174c8283cd11bc6d36f4845347f20d633ab44581601f"
+  },
+  "llm_qwen4_35b": {
+   "url": "https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF/resolve/main/Qwen4-35B-A3B-Q4_K_M.gguf",
+   "size": 37449203072,
+   "sha256": "a7254fdeb94baa5f4f89c28f4c818b27c8042d0fde027da1795ff01ed7f2b42a"
+  },
+  "llm_qwen4_35b_iq3_p1": {
+   "url": "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
+   "size": 19568091424,
+   "sha256": "01b51176e0db57c35c32a3c4b82f7119fb02a32f7a0f81fdfc7ff222693cb75f"
+  },
+  "llm_qwen4_35b_iq3_p2": {
+   "url": "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf",
+   "size": 11520258240,
+   "sha256": "49b857ad091ade192fedea77effbb613853803ec78cfef2a021d0502106ad089"
+  },
+  "llm_minicpm5_15b": {
+   "url": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+   "size": 9115883936,
+   "sha256": "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"
+  },
+  "llm_inkling2_mini": {
+   "url": "https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF/resolve/main/Inkling-2-Mini-Uncensored-AD-IQ4_XS.gguf",
+   "size": 15079901152,
+   "sha256": "a502159b19bc58ad4b06ad4976676de5b16f1cbbe11c99640adf7816faafab06"
+  },
+  "llm_gemma4_26b": {
+   "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+   "size": 16947541728,
+   "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f"
+  },
+  "llm_gemma4_31b": {
+   "url": "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/main/gemma-4-31B-it-Q4_K_M.gguf",
+   "size": 18323733440,
+   "sha256": "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
+  },
+  "llm_gemma4_12b": {
+   "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf",
+   "size": 7121861440,
+   "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"
+  },
+  "llm_gemma4_e4b": {
+   "url": "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf",
+   "size": 4977171584,
+   "sha256": "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87"
+  },
+  "llm_gemma4_e2b": {
+   "url": "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+   "size": 3106738272,
+   "sha256": "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"
+  },
+  "llm_nemotron_e4b": {
+   "url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/resolve/main/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
+   "size": 6180446624,
+   "sha256": "813360d24b7a366bd376f6ad479d4064d33c00568a9ca69eee514832f31f6514"
+  },
+  "llm_nemotron_e2b": {
+   "url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/resolve/main/Nemotron-3.5-Bolt-E2B-Q4_K_M.gguf",
+   "size": 4094252352,
+   "sha256": "ca72b685d193c997f7a118aa00d95bf82b6ca69de7b91e540b4b602ac570c014"
+  },
+  "llm_lfm3_17b": {
+   "url": "https://huggingface.co/AtomicChat/LFM3-1.7B-Uncensored-GGUF/resolve/main/LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf",
+   "size": 1132208000,
+   "sha256": "b22df65673b54ed326f18f74826d76f3b65dadc237ffd6306cd52be04544827d"
+  },
+  "llm_nanbeige_3b": {
+   "url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF/resolve/main/Nanbeige4.3-3B-Q4_K_M.gguf",
+   "size": 2793675360,
+   "sha256": "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8"
+  },
+  "ckpt_sdxl_base": {
+   "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
+   "size": 6938078334,
+   "sha256": "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b"
+  },
+  "ckpt_juggernaut": {
+   "url": "https://huggingface.co/RunDiffusion/Juggernaut-XL-v9/resolve/main/Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
+   "size": 7105348188,
+   "sha256": "c9e3e68f89b8e38689e1097d4be4573cf308de4e3fd044c64ca697bdb4aa8bca"
+  },
+  "flux_schnell_fp8": {
+   "url": "https://huggingface.co/Comfy-Org/flux1-schnell/resolve/main/flux1-schnell-fp8.safetensors",
+   "size": 17236328572,
+   "sha256": "ead426278b49030e9da5df862994f25ce94ab2ee4df38b556ddddb3db093bf72"
+  },
+  "flux_dev_fp8": {
+   "url": "https://huggingface.co/Comfy-Org/flux1-dev/resolve/main/flux1-dev-fp8.safetensors",
+   "size": 17246524772,
+   "sha256": "8e91b68084b53a7fc44ed2a3756d821e355ac1a7b6fe29be760c1db532f3d88a"
   }
  },
  "alt": {
@@ -184,5 +274,127 @@
     "sha256": "d80ef0f08a0e64887f4a19bc9202fe1a108d9666a2c49eb9a30bc3a30995121b"
    }
   ]
+ },
+ "hf_stats": {
+  "AtomicChat/Inkling-2-Mini-Uncensored-GGUF": {
+   "likes": 1335,
+   "downloads": 3517128
+  },
+  "AtomicChat/LFM3-1.7B-Uncensored-GGUF": {
+   "likes": 380,
+   "downloads": 187569
+  },
+  "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF": {
+   "likes": 2487,
+   "downloads": 6120465
+  },
+  "Comfy-Org/Qwen-Image-2.1": {
+   "likes": 1359,
+   "downloads": 9269866
+  },
+  "Comfy-Org/Wan_2.1_ComfyUI_repackaged": {
+   "likes": 1049,
+   "downloads": 6144174
+  },
+  "Comfy-Org/flux1-dev": {
+   "likes": 717,
+   "downloads": 1424127
+  },
+  "Comfy-Org/flux1-schnell": {
+   "likes": 322,
+   "downloads": 412277
+  },
+  "Kijai/WanVideo_comfy": {
+   "likes": 2580,
+   "downloads": 2000037
+  },
+  "Laxhar/noobai-XL-1.1": {
+   "likes": 227,
+   "downloads": 588823
+  },
+  "Nanbeige/Nanbeige4.3-3B-GGUF": {
+   "likes": 174,
+   "downloads": 29956
+  },
+  "QuantStack/Wan2.2-I2V-A14B-GGUF": {
+   "likes": 483,
+   "downloads": 1295849
+  },
+  "RunDiffusion/Juggernaut-XL-v9": {
+   "likes": 560,
+   "downloads": 599083
+  },
+  "Yolozh/Huihui-Qwen3-4B-Instruct-2507-abliterated-Q4_K_M-GGUF": {
+   "likes": 0,
+   "downloads": 725
+  },
+  "cagliostrolab/animagine-xl-4.0": {
+   "likes": 621,
+   "downloads": 731640
+  },
+  "dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF": {
+   "likes": 449,
+   "downloads": 871322
+  },
+  "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF": {
+   "likes": 22,
+   "downloads": 366766
+  },
+  "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF": {
+   "likes": 22,
+   "downloads": 136386
+  },
+  "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated-MTP-GGUF": {
+   "likes": 167,
+   "downloads": 667822
+  },
+  "ideogram-ai/Ideogram-4.6-dev-Comfy": {
+   "likes": 382,
+   "downloads": 28623
+  },
+  "luoruikun/Wan2.2-I2V_DR34ML4Y-LoRA": {
+   "likes": 0,
+   "downloads": 2501
+  },
+  "mahdisml/Huihui-Qwen3-4B-Instruct-2507-abliterated-Q4_K_M-GGUF": {
+   "likes": 2,
+   "downloads": 2566
+  },
+  "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB": {
+   "likes": 96,
+   "downloads": 20476
+  },
+  "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB": {
+   "likes": 770,
+   "downloads": 218927
+  },
+  "openbmb/MiniCPM5-15B-A2.5B-GGUF": {
+   "likes": 387,
+   "downloads": 167835
+  },
+  "stabilityai/stable-diffusion-xl-base-1.0": {
+   "likes": 8441,
+   "downloads": 4707621
+  },
+  "unsloth/gemma-4-12b-it-GGUF": {
+   "likes": 999,
+   "downloads": 2085387
+  },
+  "unsloth/gemma-4-26B-A4B-it-GGUF": {
+   "likes": 1379,
+   "downloads": 5582964
+  },
+  "unsloth/gemma-4-31B-it-GGUF": {
+   "likes": 700,
+   "downloads": 627449
+  },
+  "unsloth/gemma-4-E2B-it-GGUF": {
+   "likes": 382,
+   "downloads": 1073250
+  },
+  "unsloth/gemma-4-E4B-it-GGUF": {
+   "likes": 717,
+   "downloads": 850769
+  }
  }
 }

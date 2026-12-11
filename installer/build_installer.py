@@ -106,6 +106,7 @@ def main():
            "--paths", REPO, "--hidden-import", "klod.hardware",     # чтобы stdlib-импорты klod/hardware.py попали в exe
            "--add-data", payload + sep + "payload",
            "--add-data", os.path.join(HERE, "catalog.json") + sep + ".",
+           "--add-data", os.path.join(HERE, "facts.json") + sep + ".",
            "--add-data", os.path.join(HERE, "bin") + sep + "bin",
            "--add-data", os.path.join(REPO, "icon.png") + sep + ".",
            "--distpath", os.path.join(HERE, "dist"), "--workpath", os.path.join(HERE, "build"),

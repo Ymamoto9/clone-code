@@ -106,6 +106,44 @@ ENGINES = [
      "multiple": 16, "steps": 28, "cfg": 5.0, "default_negative": ANIME_NEG,
      "load_text": "Загружаю модель — около минуты",
      "prompt_tip": "Можно короткими тегами через запятую (1girl, smile, swing, park, sunset) или обычным текстом."},
+    {"id": "juggernaut", "name": "Juggernaut XL v9", "family": "sdxl", "style": "Фото",
+     "desc": "Фотореализм: люди, пейзажи и предметы как на настоящем снимке.",
+     "best": "фото · портреты · концепты",
+     "speed": "1,5–2 мин на картинку",
+     "files": ["checkpoints/Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors"], "ckpt": "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
+     "caps": ["t2i", "edit", "img2img"], "negative": True, "magic": False, "max_mp": 1.1, "default_mp": 0.8,
+     "multiple": 16, "steps": 30, "cfg": 5.5,
+     "default_negative": "graphic, text, painting, crayon, graphite, abstract, glitch, deformed, mutated, ugly, disfigured, lowres, bad anatomy, bad hands, extra fingers, watermark, signature",
+     "load_text": "Загружаю модель — около минуты",
+     "prompt_tip": "Пиши как фотограф: кто, что делает, где, свет, ракурс, объектив."},
+    {"id": "sdxl", "name": "SDXL 1.0 base", "family": "sdxl", "style": "Универсальная",
+     "desc": "Базовая модель без специализации: нейтральная картинка на любую тему.",
+     "best": "эксперименты · нейтральный стиль",
+     "speed": "1,5–2 мин на картинку",
+     "files": ["checkpoints/sd_xl_base_1.0.safetensors"], "ckpt": "sd_xl_base_1.0.safetensors",
+     "caps": ["t2i", "edit", "img2img"], "negative": True, "magic": False, "max_mp": 1.1, "default_mp": 0.8,
+     "multiple": 16, "steps": 35, "cfg": 6.0,
+     "default_negative": "lowres, bad anatomy, bad hands, extra fingers, fewer fingers, cropped, worst quality, low quality, blurry, watermark, text",
+     "load_text": "Загружаю модель — около минуты",
+     "prompt_tip": "Подробное описание: кто или что, где, свет, стиль."},
+    {"id": "flux_schnell", "name": "FLUX.1 schnell", "family": "flux", "style": "Фото",
+     "desc": "Самая быстрая из тяжёлых моделей: 4 шага, хорошая композиция и анатомия.",
+     "best": "быстрые наброски · серии картинок",
+     "speed": "1–2 мин на картинку (первая — 3–4 мин: грузится модель)",
+     "files": ["checkpoints/flux1-schnell-fp8.safetensors"], "ckpt": "flux1-schnell-fp8.safetensors",
+     "caps": ["t2i"], "negative": False, "magic": False, "max_mp": 1.5, "default_mp": 1.0,
+     "multiple": 16, "steps": 4, "cfg": None, "guidance": 0,
+     "load_text": "Загружаю модель в память — первый раз это 3–4 минуты, потом быстрее",
+     "prompt_tip": "Пиши как фотограф или художник: кто, что делает, где, свет, ракурс. Отрицания («без …») модель не понимает."},
+    {"id": "flux_dev", "name": "FLUX.1 dev", "family": "flux", "style": "Фото",
+     "desc": "Эталон качества FLUX: композиция, анатомия, следование описанию.",
+     "best": "качество · сложные промпты · правка фото",
+     "speed": "2–4 мин на картинку (первая — 3–4 мин: грузится модель)",
+     "files": ["checkpoints/flux1-dev-fp8.safetensors"], "ckpt": "flux1-dev-fp8.safetensors",
+     "caps": ["t2i", "edit", "img2img"], "negative": False, "magic": False, "max_mp": 1.5, "default_mp": 1.0,
+     "multiple": 16, "steps": 20, "cfg": None, "guidance": 3.5,
+     "load_text": "Загружаю модель в память — первый раз это 3–4 минуты, потом быстрее",
+     "prompt_tip": "Пиши как фотограф или художник: кто, что делает, где, свет, ракурс. Отрицания («без …») модель не понимает."},
     {"id": "wan", "name": "Wan 2.2 · видео", "family": "wan", "style": "Видео",
      "desc": "Оживляет картинку: 3 секунды движения по короткому описанию.",
      "best": "качели · волосы на ветру · плавные движения камеры",
@@ -664,7 +702,7 @@ def job_view(j):
         return None
     with LOCK:
         d = {k: j.get(k) for k in ("id", "kind", "title", "state", "text", "phase", "step", "max", "current",
-                                   "total", "files", "before", "error", "caption", "notes", "t0", "prompt_id")}
+                                   "total", "files", "before", "error", "caption", "notes", "t0", "prompt_id", "spec")}
         d["elapsed"] = j.get("elapsed") if j.get("elapsed") is not None else round(time.time() - j["t0"], 1)
         d["eta"] = _eta(j)
         d["preview"] = bool(j.get("preview"))
@@ -1012,6 +1050,50 @@ def graph_qwen_t2i(prompt, negative, w, h, seed, steps, prefix):
     return g, labels, ["458"], [steps]
 
 
+# ---- FLUX.1 (schnell/dev) — чекпойнт «всё в одном»: KSampler c cfg 1.0 и (для dev) FluxGuidance ----
+
+def _flux_pos(g, eng):
+    """Положительное условие; для dev — через FluxGuidance (schnell guidance не использует)."""
+    if eng.get("guidance"):
+        g["11"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": ["4", 0], "guidance": eng["guidance"]}}
+        return ["11", 0]
+    return ["4", 0]
+
+
+def graph_flux_t2i(eng, prompt, w, h, seed, steps, prefix):
+    g = {
+        "3": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": eng["ckpt"]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["3", 1], "text": prompt}},
+        "6": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+        "10": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},   # cfg 1.0: отрицание не нужно
+    }
+    g["7"] = {"class_type": "KSampler", "inputs": {
+        "model": ["3", 0], "positive": _flux_pos(g, eng), "negative": ["10", 0], "latent_image": ["6", 0], "seed": seed,
+        "steps": steps, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}}
+    g["8"] = {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 2]}}
+    g["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}}
+    labels = {"3": eng.get("load_text", "Загружаю модель"), "4": "Понимаю описание", "7": "Рисую", "8": "Собираю картинку", "9": "Сохраняю"}
+    return g, labels, ["7"], [steps]
+
+
+def graph_flux_img2img(eng, prompt, image_name, seed, steps, denoise, prefix):
+    g = {
+        "3": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": eng["ckpt"]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["3", 1], "text": prompt}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "11x": {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["3", 2]}},
+        "12": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},
+    }
+    g["13"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": ["4", 0], "guidance": eng.get("guidance") or 1.0}}
+    g["7"] = {"class_type": "KSampler", "inputs": {
+        "model": ["3", 0], "positive": ["13", 0], "negative": ["12", 0], "latent_image": ["11x", 0], "seed": seed,
+        "steps": steps, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": denoise}}
+    g["8"] = {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 2]}}
+    g["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}}
+    labels = {"3": eng.get("load_text", "Загружаю модель"), "4": "Понимаю описание", "7": "Рисую", "8": "Собираю картинку", "9": "Сохраняю"}
+    return g, labels, ["458"], [steps]
+
+
 # ---- Wan 2.2 i2v — рецепт PIPELINE/make_video.py (обкатан; НЕ МЕНЯТЬ без QC-теста) ----
 
 WAN_W, WAN_H, WAN_LEN = 560, 720, 49
@@ -1114,7 +1196,7 @@ def run_t2i(j, s):
     j["spec"] = {"kind": "t2i", "engine": eng["id"], "prompt": prompt, "negative": negative, "ratio": s.get("ratio"),
                  "mp": mp, "count": count, "seed": seed, "steps": steps, "cfg": cfgv, "magic": magic, "w": w, "h": h}
     ensure_comfy(j)
-    free_llm(j, full=eng["family"] in ("ideogram", "qwen"))
+    free_llm(j, full=eng["family"] in ("ideogram", "qwen", "flux"))
     _unload_other_family(eng["family"])
     out_dir = _out_dir()
     for i in range(count):
@@ -1132,6 +1214,9 @@ def run_t2i(j, s):
         elif eng["family"] == "qwen":
             g, labels, sn, ss = graph_qwen_t2i(prompt, negative, w, h, sd, steps, prefix)
             load_nodes = ["451", "453", "480"]
+        elif eng["family"] == "flux":
+            g, labels, sn, ss = graph_flux_t2i(eng, prompt, w, h, sd, steps, prefix)
+            load_nodes = ["3"]
         else:
             g, labels, sn, ss = graph_ckpt_t2i(eng, prompt, negative, w, h, sd, steps, cfgv or 5.0, prefix)
             load_nodes = ["3"]
@@ -1159,7 +1244,7 @@ def run_edit(j, s):
     j["before"] = {"path": photos[0], "url": _file_url(photos[0])}
     ensure_comfy(j)
     ideogram = eng["family"] == "ideogram"
-    free_llm(j, full=ideogram)
+    free_llm(j, full=ideogram or eng["family"] == "flux")
     _unload_other_family(eng["family"])
     out_dir = _out_dir()
     j["text"] = "Готовлю фото…"
@@ -1174,8 +1259,11 @@ def run_edit(j, s):
         steps = int(s.get("steps") or eng.get("steps") or 28)
         denoise = max(0.2, min(0.95, float(s.get("denoise") or 0.6)))
         negative = (s.get("negative") or eng.get("default_negative") or "").strip()
-        g, labels, sn, ss = graph_ckpt_img2img(eng, prompt, negative, name, seed, steps, float(eng.get("cfg") or 5.0), denoise,
-                                               "klod_gen/%s_1" % j["id"])
+        if eng["family"] == "flux":
+            g, labels, sn, ss = graph_flux_img2img(eng, prompt, name, seed, steps, denoise, "klod_gen/%s_1" % j["id"])
+        else:
+            g, labels, sn, ss = graph_ckpt_img2img(eng, prompt, negative, name, seed, steps, float(eng.get("cfg") or 5.0), denoise,
+                                                   "klod_gen/%s_1" % j["id"])
         load_nodes = ["3"]
     files, _cap = submit_and_wait(g, j, labels, sn, ss, load_nodes=load_nodes)
     _collect(j, files, out_dir, 1)
@@ -1487,6 +1575,16 @@ def delete_items(paths):
     return n
 
 
+def _in_batch_dir(d):
+    """Папка результатов пакетной обработки (klod.genbatch) — её тоже можно открыть из «Моих работ»."""
+    try:
+        from . import genbatch
+        dl = d.lower()
+        return any(dl.startswith(x) for x in genbatch.serving_dirs())
+    except Exception:
+        return False
+
+
 # ====================================================================== HTTP (вызывается из webui.Handler)
 
 def handle_get(h, path, parsed):
@@ -1546,7 +1644,8 @@ def handle_post(h):
             return h._json({"ok": bool(j)})
         if sub == "open":
             d = os.path.normpath((spec.get("path") or gen_root()))
-            if not d.lower().startswith(os.path.normpath(gen_root()).lower()) and not d.lower().startswith(os.path.normpath(cfg("workdir")).lower()):
+            if not d.lower().startswith(os.path.normpath(gen_root()).lower()) and not d.lower().startswith(os.path.normpath(cfg("workdir")).lower()) \
+                    and not _in_batch_dir(d):
                 return h._json({"ok": False, "msg": "открывать можно только папку работ"}, 400)
             if os.path.isfile(d):
                 d = os.path.dirname(d)

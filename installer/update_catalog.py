@@ -94,13 +94,33 @@ def _hf_head(url, token):
     return (sha if len(sha) == 64 else ""), size, False
 
 
+def _api_json(url, token=""):
+    """GET JSON с повтором при 429 (Hugging Face ограничивает частоту; с токеном лимит выше)."""
+    import time
+    last = None
+    for attempt in range(5):
+        headers = dict(UA)
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=40) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code != 429:
+                raise
+        except Exception as e:                     # сетевая ошибка — повторяем
+            last = e
+        time.sleep(5 * (attempt + 1))
+    raise RuntimeError("Hugging Face API не отвечает (%s): %s" % (url, last))
+
+
 def _hf_one(repo, path, token):
     url = catalog.hf_url(repo, path)
     sha, size, gated = "", 0, False
     try:
-        req = urllib.request.Request("https://huggingface.co/api/models/%s/tree/main?recursive=true" % repo, headers=UA)
-        with urllib.request.urlopen(req, timeout=60) as r:
-            tree = json.loads(r.read().decode("utf-8"))
+        tree = _api_json("https://huggingface.co/api/models/%s/tree/main?recursive=true" % repo, token)
         for x in tree:
             if x.get("type") == "file" and x.get("path") == path:
                 size = x.get("size") or 0
@@ -144,10 +164,20 @@ def build():
             d = _hf_one(a["repo"], a["path"], token)
             d.pop("_gated", None)
             alt.setdefault(iid, []).append(d)
+    # популярность на Hugging Face (лайки и скачивания за месяц) — для моделей, у которых нет оценок в тестах
+    stats = {}
+    repos = sorted({spec["repo"] for spec in catalog.SPECS.values() if spec["src"] == "hf"} |
+                   {a["repo"] for spec in catalog.SPECS.values() for a in spec.get("alt", [])})
+    for repo in repos:
+        try:
+            d = _api_json("https://huggingface.co/api/models/%s" % repo, token)
+            stats[repo] = {"likes": int(d.get("likes") or 0), "downloads": int(d.get("downloads") or 0)}
+        except Exception:
+            stats[repo] = {"likes": 0, "downloads": 0}
     out = {"generated": __import__("time").strftime("%Y-%m-%d"),
            "llama_tag": catalog.LLAMA_TAG, "comfy_tag": catalog.COMFY_TAG,
            "uv_tag": catalog.UV_TAG, "ffmpeg_tag": catalog.FFMPEG_TAG,
-           "items": items, "alt": alt}
+           "items": items, "alt": alt, "hf_stats": stats}
     return out, notes
 
 

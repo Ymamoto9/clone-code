@@ -1,0 +1,400 @@
+{
+ "qwen3_4b": {
+  "bench": [
+   "MMLU-Pro 69.6",
+   "GPQA 62.0",
+   "AIME25 47.4",
+   "LiveCodeBench v6 35.1"
+  ],
+  "censor": "без цензуры (abliterated-сборка huihui-ai; оригинал отказывает)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507",
+   "https://artificialanalysis.ai/models/qwen3-4b-2507-instruct",
+   "https://github.com/qwenLM/qwen3",
+   "https://huggingface.co/huihui-ai/Huihui-Qwen3-4B-Instruct-2507-abliterated",
+   "https://huggingface.co/mahdisml/Huihui-Qwen3-4B-Instruct-2507-abliterated-Q4_K_M-GGUF"
+  ]
+ },
+ "qwen36_35b": {
+  "bench": [
+   "MMLU-Pro 85.2",
+   "GPQA 86.0",
+   "SWE-bench Verified 73.4",
+   "LiveCodeBench v6 80.4",
+   "Terminal-Bench 2.0 51.5"
+  ],
+  "censor": "без цензуры (abliterated-сборка huihui-ai; оригинал отказывает почти во всех опасных промптах)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/Qwen/Qwen3.6-35B-A3B",
+   "https://artificialanalysis.ai/models/qwen3-6-35b-a3b",
+   "https://qwen.ai/blog?id=qwen3.6-35b-a3b",
+   "https://huggingface.co/huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated",
+   "https://huggingface.co/huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated-MTP-GGUF"
+  ]
+ },
+ "qwen4_35b": {
+  "bench": [
+   "Artificial Analysis Intelligence Index v5: 25",
+   "DeepSWE v1.1 61.8",
+   "NL2Repo 51.7",
+   "GPQA 86.9",
+   "Terminal-Bench 4.1 21.2"
+  ],
+  "censor": "без цензуры (uncensored-сборка; оригинал отказывает в 97–99 из 100 опасных промптов)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+   "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+   "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+   "https://artificialanalysis.ai/models/open-source"
+  ]
+ },
+ "qwen4_35b_iq3": {
+  "bench": [
+   "Artificial Analysis Intelligence Index v5: 25",
+   "DeepSWE v1.1 61.8",
+   "NL2Repo 51.7",
+   "GPQA 86.9",
+   "Terminal-Bench 4.1 21.2"
+  ],
+  "censor": "без цензуры (uncensored-сборка; оригинал отказывает в 97–99 из 100 опасных промптов)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+   "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+   "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+   "https://artificialanalysis.ai/models/open-source"
+  ]
+ },
+ "minicpm5_15b": {
+  "bench": [
+   "Artificial Analysis Intelligence Index v5: 11",
+   "MMLU-Pro 83.5",
+   "GPQA-Diamond 84.4",
+   "AIME 2025 97.3",
+   "LiveCodeBench v6 82.1"
+  ],
+  "censor": "цензура есть (оригинальная сборка: отказывает во всех 100 опасных промптах)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
+   "https://artificialanalysis.ai/models/minicpm5-15b-a2-5b",
+   "https://github.com/OpenBMB/MiniCPM",
+   "https://huggingface.co/mondk/MiniCPM5-15B-A2.5B-Uncensored"
+  ]
+ },
+ "inkling2_mini": {
+  "bench": [
+   "Artificial Analysis Intelligence Index v5: 20",
+   "SWE-bench Verified 79.2",
+   "SWE-bench Pro v2 (Hard) 77.9",
+   "Terminal-Bench v2.1 71.6",
+   "Multilingual 73.7"
+  ],
+  "censor": "без цензуры (uncensored-сборка; оригинал отказывает во всех опасных промптах)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+   "https://artificialanalysis.ai/models/inkling-2-mini",
+   "https://huggingface.co/huihui-ai/Huihui-Inkling-2-Mini-abliterated",
+   "https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+  ]
+ },
+ "gemma4_26b": {
+  "bench": [
+   "MMLU Pro 82.6",
+   "AIME 2026 88.3",
+   "GPQA Diamond 82.3",
+   "LiveCodeBench v6 77.1"
+  ],
+  "censor": "цензура есть (оригинал Google, политики безопасности)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/google/gemma-4-26B-A4B-it",
+   "https://blog.google/innovation-and-ai/technology/developers-tools/gemma-4/"
+  ]
+ },
+ "gemma4_31b": {
+  "bench": [
+   "MMLU Pro 85.2",
+   "AIME 2026 89.2",
+   "GPQA Diamond 84.3",
+   "LiveCodeBench v6 80.0"
+  ],
+  "censor": "цензура есть (оригинал Google, политики безопасности)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/google/gemma-4-26B-A4B-it",
+   "https://blog.google/innovation-and-ai/technology/developers-tools/gemma-4/",
+   "https://huggingface.co/google/gemma-4-31B-it"
+  ]
+ },
+ "gemma4_12b": {
+  "bench": [
+   "MMLU Pro 77.2",
+   "AIME 2026 77.5",
+   "GPQA Diamond 78.8",
+   "LiveCodeBench v6 72.0"
+  ],
+  "censor": "цензура есть (оригинал Google, политики безопасности)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/google/gemma-4-26B-A4B-it",
+   "https://blog.google/innovation-and-ai/technology/developers-tools/gemma-4/",
+   "https://huggingface.co/google/gemma-4-12B-it"
+  ]
+ },
+ "gemma4_e4b": {
+  "bench": [
+   "MMLU Pro 69.4",
+   "GPQA Diamond 58.6",
+   "LiveCodeBench v6 52.0",
+   "AIME 2026 42.5"
+  ],
+  "censor": "цензура есть (оригинал Google, политики безопасности)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/google/gemma-4-E4B-it",
+   "https://huggingface.co/google/gemma-4-E4B-it/raw/main/README.md",
+   "https://blog.google/innovation-and-ai/technology/developers-tools/gemma-4/",
+   "https://artificialanalysis.ai/models/gemma-4-e4b"
+  ]
+ },
+ "gemma4_e2b": {
+  "bench": [
+   "MMLU Pro 60.0",
+   "GPQA Diamond 43.4",
+   "LiveCodeBench v6 44.0"
+  ],
+  "censor": "цензура есть (оригинал Google, политики безопасности)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/google/gemma-4-E2B-it",
+   "https://huggingface.co/google/gemma-4-E2B-it/raw/main/README.md",
+   "https://blog.google/innovation-and-ai/technology/developers-tools/gemma-4/",
+   "https://artificialanalysis.ai/models/gemma-4-e2b"
+  ],
+  "probe": "проверено на RTX 3070 Ti: запускается за 4 с, ≈102 токенов/с, инструмент read_file вызвала верно"
+ },
+ "nemotron_e4b": {
+  "bench": [
+   "ToolSandbox 74.13",
+   "RoleMRC 79.12",
+   "BFCL-v3 67.31",
+   "MultiChallenge 55.60"
+  ],
+  "censor": "цензура есть (обучена с фильтрами безопасности NVIDIA)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB",
+   "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/raw/main/README.md",
+   "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/raw/main/safety.md",
+   "https://research.nvidia.com/labs/nemotron/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/"
+  ]
+ },
+ "nemotron_e2b": {
+  "bench": [
+   "RoleMRC 73.12",
+   "Brevity Benchmark 78.81",
+   "BFCL-v3 62.26",
+   "MultiChallenge 33.69"
+  ],
+  "censor": "цензура есть (обучена с фильтрами безопасности NVIDIA)",
+  "censor_level": "moderate",
+  "src": [
+   "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+   "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/raw/main/README.md",
+   "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/raw/main/safety.md",
+   "https://research.nvidia.com/labs/nemotron/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/"
+  ],
+  "probe": "проверено на RTX 3070 Ti: запускается за 4 с, ≈98 токенов/с, инструмент read_file вызвала верно"
+ },
+ "lfm3_17b": {
+  "bench": [
+   "Artificial Analysis Intelligence Index v5: 6",
+   "LiveCodeBench v6 73.46",
+   "GPQA Diamond 63.37",
+   "BFCL V4 71.39",
+   "SWE-bench Verified 43.40"
+  ],
+  "censor": "без цензуры (uncensored-сборка; оригинал отказывал в 62% опасных промптов)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/LiquidAI/LFM3-1.7B",
+   "https://artificialanalysis.ai/models/lfm3-1-7b",
+   "https://huggingface.co/AtomicChat/LFM3-1.7B-Uncensored-GGUF",
+   "https://huggingface.co/Vortecks/LFM3-1.7B-Heretic-Abliterated-GGUF"
+  ],
+  "probe": "проверено на RTX 3070 Ti: запускается за 3 с, ≈144 токенов/с, инструмент read_file вызвала верно"
+ },
+ "nanbeige43_3b": {
+  "bench": [
+   "Terminal-Bench 2.1 68.57",
+   "SWE-bench Pro 67.85",
+   "Toolathlon-verified 64.80",
+   "SkillsBench 50.68"
+  ],
+  "censor": "цензура не заявлена (в карточке и отчёте нет ни слова о безопасности)",
+  "censor_level": "unknown",
+  "src": [
+   "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+   "https://huggingface.co/Nanbeige/Nanbeige4.3-3B/raw/main/README.md",
+   "https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/main/report.pdf",
+   "https://artificialanalysis.ai/models/nanbeige4-3-3b"
+  ],
+  "probe": "проверено на RTX 3070 Ti: запускается за 4 с, ≈53 токенов/с, инструмент read_file вызвала верно"
+ },
+ "vlm_3b": {
+  "bench": [
+   "MMMU 53.1",
+   "DocVQA 93.9",
+   "AI2D 81.5",
+   "TextVQA 79.3"
+  ],
+  "censor": "цензура лёгкая (не измерена; у старшей 7B выполняет 56% опасных запросов)",
+  "censor_level": "light",
+  "src": [
+   "https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct",
+   "https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/raw/main/README.md",
+   "https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE",
+   "https://qwenlm.github.io/blog/qwen2.5-vl/",
+   "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF"
+  ]
+ },
+ "vlm_7b": {
+  "bench": [
+   "MMMU 58.6",
+   "DocVQA 95.7",
+   "ChartQA 87.3",
+   "InfoVQA 82.6"
+  ],
+  "censor": "цензура лёгкая (выполняет 56% опасных запросов — EviSafe)",
+  "censor_level": "light",
+  "src": [
+   "https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct",
+   "https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/raw/main/README.md",
+   "https://qwenlm.github.io/blog/qwen2.5-vl/",
+   "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF"
+  ]
+ },
+ "animagine": {
+  "bench": [],
+  "censor": "без цензуры (модель не отказывает; рейтинг контента задаёшь сам)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/cagliostrolab/animagine-xl-4.0/raw/main/README.md",
+   "https://huggingface.co/api/models/cagliostrolab/animagine-xl-4.0?blobs=true",
+   "https://artificialanalysis.ai/image/leaderboard/text-to-image",
+   "https://artificialanalysis.ai/image/leaderboard/editing",
+   "https://huggingface.co/cagliostrolab/animagine-xl-4.0"
+  ]
+ },
+ "noobai": {
+  "bench": [],
+  "censor": "без цензуры (модель не отказывает; ограничения только в лицензии)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/Laxhar/noobai-XL-1.1/raw/main/README.md",
+   "https://huggingface.co/api/models/Laxhar/noobai-XL-1.1?blobs=true",
+   "https://artificialanalysis.ai/image/leaderboard/text-to-image",
+   "https://artificialanalysis.ai/image/leaderboard/editing",
+   "https://huggingface.co/Laxhar/noobai-XL-1.1"
+  ]
+ },
+ "sdxl": {
+  "bench": [],
+  "censor": "без отказов (есть невидимый водяной знак)",
+  "censor_level": "light",
+  "src": [
+   "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/raw/main/README.md",
+   "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/raw/main/model_index.json",
+   "https://huggingface.co/api/models/stabilityai/stable-diffusion-xl-base-1.0?blobs=true",
+   "https://artificialanalysis.ai/image/leaderboard/text-to-image",
+   "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0"
+  ]
+ },
+ "juggernaut": {
+  "bench": [],
+  "censor": "без цензуры (модель не отказает)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/RunDiffusion/Juggernaut-XL-v9/raw/main/README.md",
+   "https://civitai.com/api/v1/models/133005",
+   "https://huggingface.co/api/models/RunDiffusion/Juggernaut-XL-v9?blobs=true",
+   "https://artificialanalysis.ai/image/leaderboard/text-to-image",
+   "https://huggingface.co/RunDiffusion/Juggernaut-XL-v9"
+  ]
+ },
+ "ideogram": {
+  "bench": [
+   "Image Arena Elo (Artificial Analysis, text-to-image) 982",
+   "Image Arena Elo (правка изображений) 1088"
+  ],
+  "censor": "строгая: небезопасные промпты отклоняются, NSFW отфильтрован",
+  "censor_level": "strict",
+  "src": [
+   "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev",
+   "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy",
+   "https://github.com/ideogram-oss/ideogram4.6/blob/main/docs/safety.md",
+   "https://huggingface.co/api/models/ideogram-ai/Ideogram-4.6-dev?blobs=true"
+  ]
+ },
+ "qwen": {
+  "bench": [
+   "Image Arena Elo (Artificial Analysis, text-to-image) 1046",
+   "Image Arena Elo (правка изображений) 1082"
+  ],
+  "censor": "без цензуры (ограничения только в лицензии: некоммерческая)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/Qwen/Qwen-Image-2.1/raw/main/README.md",
+   "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/raw/main/README.md",
+   "https://qwen.ai/blog?id=qwen-image-2.1",
+   "https://github.com/QwenLM/Qwen-Image-2.1",
+   "https://huggingface.co/Comfy-Org/Qwen-Image-2.1"
+  ]
+ },
+ "flux_schnell": {
+  "bench": [
+   "Image Arena Elo (Artificial Analysis, text-to-image) 743"
+  ],
+  "censor": "без отказов (запреты — только в лицензии)",
+  "censor_level": "light",
+  "src": [
+   "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+   "https://huggingface.co/Comfy-Org/Flux-1-Schnell",
+   "https://bfl.ai/blog/24-08-01-bfl",
+   "https://web.archive.org/web/20240811073640/https://blackforestlabs.ai/announcing-black-forest-labs/"
+  ]
+ },
+ "flux_dev": {
+  "bench": [
+   "Image Arena Elo (Artificial Analysis, text-to-image) 811"
+  ],
+  "censor": "без отказов (лицензия некоммерческая)",
+  "censor_level": "light",
+  "src": [
+   "https://huggingface.co/black-forest-labs/FLUX.1-dev",
+   "https://huggingface.co/Comfy-Org/Flux-1-Dev",
+   "https://bfl.ai/blog/24-08-01-bfl",
+   "https://web.archive.org/web/20240811073640/https://blackforestlabs.ai/announcing-black-forest-labs/"
+  ]
+ },
+ "wan22_i2v": {
+  "bench": [
+   "VBench-I2V Total Score 88.14",
+   "VBench-I2V Quality Score 79.49"
+  ],
+  "censor": "без цензуры (фильтров нет)",
+  "censor_level": "none",
+  "src": [
+   "https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B",
+   "https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B/raw/main/README.md",
+   "https://github.com/Wan-Video/Wan2.2",
+   "https://github.com/Vchitect/VBench/tree/master/vbench2_beta_i2v",
+   "https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF"
+  ]
+ }
+}

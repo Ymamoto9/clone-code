@@ -125,6 +125,14 @@ def build_system():
     return "\n".join(parts)
 
 
+def _fast_label():
+    """Короткое имя быстрой модели для сообщений о загрузке (по умолчанию — 4B)."""
+    try:
+        return os.path.basename(cfg("fast_model")).replace(".gguf", "")[:28] or "4B"
+    except Exception:
+        return "4B"
+
+
 class Agent:
     def __init__(self, ask_fn, log=None, model="auto"):
         self.ask_fn = ask_fn          # ask_fn(question, options) -> str
@@ -740,12 +748,12 @@ class Agent:
                                  cfg("custom_port", 8903), custom_name, on_event)
             elif fast_forced:
                 self._load_model(lambda ac: srv.start_fast(abort_check=ac),
-                                 cfg("fast_port"), "4B", on_event)
+                                 cfg("fast_port"), _fast_label(), on_event)
             elif self._fast_ok(user_text):
                 msg = None
                 try:
                     self._load_model(lambda ac: srv.start_fast(abort_check=ac),
-                                     cfg("fast_port"), "4B", on_event)
+                                     cfg("fast_port"), _fast_label(), on_event)
                     on_event({"type": "status", "s": "быстрая модель…"})
                     on_event({"type": "step", "n": 1, "max": 1, "model": "fast"})
                     msg = self._fast_attempt(on_event)

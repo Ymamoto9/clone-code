@@ -45,6 +45,19 @@ class GatedError(InstallError):
 
 # ---------------------------------------------------------------- форматирование
 
+def fmt_count(n):
+    """731640 -> «732 тыс.», 1234 -> «1,2 тыс.»"""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "0"
+    if n >= 1_000_000:
+        return "%.1f млн" % (n / 1e6)
+    if n >= 1000:
+        return "%.0f тыс." % (n / 1e3)
+    return str(n)
+
+
 def fmt_gb(b):
     b = b or 0
     return "%.2f ГБ" % (b / GB) if b >= 10 * GB else ("%.1f ГБ" % (b / GB) if b >= GB else "%.0f МБ" % (b / MB))
@@ -425,7 +438,7 @@ def run_cmd(cmd, cwd=None, env=None, log=None, cancel=None, timeout=None, tail=6
     log = log or (lambda *a: None)
     cancel = cancel or (lambda: False)
     flags = (NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+    p = subprocess.Popen(cmd, cwd=cwd, env=child_env(env), stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags)
     lines = collections.deque(maxlen=tail)
 

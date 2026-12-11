@@ -12,12 +12,16 @@ const Gen = (() => {
     { id: "edit", ico: "🖼", label: "Править фото" },
     { id: "collage", ico: "📇", label: "Коллаж" },
     { id: "video", ico: "🎬", label: "Видео" },
+    { id: "batch", ico: "📦", label: "Пакет" },
+    { id: "templates", ico: "📚", label: "Шаблоны" },
   ];
   const SCHEMAS = {
     t2i: [["🧠", "Модель", "gb-engine"], ["📝", "Описание", "gb-prompt"], ["📐", "Размер и варианты", "gb-size"], ["🎲", "Случайность", "gb-size"], ["🖼", "Картинка", "gen-result"]],
     edit: [["🖼", "Фото", "gb-photos"], ["✨", "Быстрые улучшения", "gb-quick"], ["🎛", "Цвет вручную", "gb-colorlab"], ["✏️", "Что изменить", "gb-ai"], ["🧠", "Модель", "gb-engine"], ["🖼", "Результат", "gen-result"]],
     collage: [["🖼", "Фото", "gb-photos"], ["🔤", "Надписи", "gb-texts"], ["🧩", "Макет", "gb-layout"], ["🎨", "Стиль", "gb-style"], ["🖨", "Формат", "gb-format"], ["🖼", "Коллаж", "gen-result"]],
     video: [["🖼", "Стартовый кадр", "gb-photos"], ["🏃", "Движение", "gb-motion"], ["⚙️", "Настройки", "gb-size"], ["🎬", "Видео", "gen-result"]],
+    batch: [["📂", "Файлы", "gx-batch-source"], ["📝", "Общий промпт", "gx-batch-prompt"], ["🧠", "Модель", "gx-batch-model"], ["🌙", "Ночная очередь", "gx-batch-run"]],
+    templates: [["📚", "ComfyUI", "gx-comfy-templates"], ["📝", "Мои промпты", "gx-my-templates"]],
   };
 
   const S = {
@@ -77,6 +81,11 @@ const Gen = (() => {
       ["Чтение у окна", "Уютная иллюстрация в стиле аниме: девушка с рыжими волосами читает книгу на подоконнике, за окном дождь, тёплый свет лампы"],
     ],
   };
+  const MODEL_WORK = {
+    title: "Рыжий кот на подоконнике · Ideogram 4.6",
+    image: "/demo/ideogram-cat.jpg",
+    spec: { kind: "t2i", engine: "ideogram", prompt: "Реалистичное фото: рыжий кот сидит на подоконнике среди комнатных цветов в горшках, за окном летний дождь и зелень, мягкий рассеянный свет, крупный план, малая глубина резкости, снято на зеркальную камеру 85 мм", negative: "", ratio: "1:1", mp: 0.8, count: 1, seed: 20261211, steps: 12, cfg: null, magic: false },
+  };
   const EDIT_PRESETS = [
     ["😄 Ретушь портрета", "Профессиональная ретушь портрета: убери жирный блеск с лица и мелкие несовершенства кожи, выровняй тон кожи, слегка осветли глаза и зубы, сохрани натуральную текстуру кожи. Лицо, причёску, позу, одежду и кадрирование не меняй."],
     ["🏞 Заменить фон", "Замени фон на [размытый осенний парк в золотую пору]. Человека, свет на лице и кадрирование оставь без изменений."],
@@ -93,10 +102,12 @@ const Gen = (() => {
     if (!statusTimer) statusTimer = setInterval(pollStatus, 2500);
     await pollStatus(true);
     loadGallery();
+    if (window.GenExt) GenExt.enter();
     document.addEventListener("paste", onPaste);
   }
   function leave() {
     clearInterval(statusTimer); statusTimer = null;
+    if (window.GenExt) GenExt.leave();
     document.removeEventListener("paste", onPaste);
   }
   async function loadSchema() {
@@ -108,7 +119,7 @@ const Gen = (() => {
     try { st = await api("status"); } catch (e) { return; }
     S.st = st || {};
     renderComfy();
-    if (first && st && st.active && !S.job) { S.job = st.active; startJobPoll(); renderResult(); updateActions(); }
+    if (first && st && st.active && st.active.kind !== "batch" && !S.job) { S.job = st.active; startJobPoll(); renderResult(); updateActions(); }
   }
 
   function renderTabs() {
@@ -147,6 +158,7 @@ const Gen = (() => {
     strip.append(h("button", { class: "sch-toggle", title: "Показать/скрыть подсказки под полями", onclick: () => { S.hints = !S.hints; localStorage.setItem(HINTS_KEY, S.hints ? "1" : "0"); renderForm(); } }, S.hints ? "Скрыть подсказки" : "Показать подсказки"));
     f.append(strip);
     if (!S.schema) { f.append(h("div", { class: "note" }, "Не удалось получить список моделей — ComfyUI и config.json на месте? Обнови окно (F5).")); return; }
+    if (window.GenExt && GenExt.handles(S.tab)) { GenExt.renderForm(f); reapplyFocus(); return; }
     let n = 0;
     const next = () => ++n;
     if (S.tab === "t2i") formT2i(f, next);
@@ -207,15 +219,21 @@ const Gen = (() => {
         opts.short ? h("small", { class: "e-best" }, e.best || "") : h("small", { class: "e-speed" }, "⏱ " + e.speed));
       body.append(card);
     }
+    body.append(h("button", { class: "btn-sm gx-add-model", type: "button", onclick: () => window.GenExt && GenExt.openModels(cap) }, "＋ Добавить модель"));
+    if (cap === "t2i") body.append(h("button", { class: "model-work", type: "button", title: "Подставить модель, промпт, зерно и настройки этой реальной работы", onclick: () => applySpec(MODEL_WORK.spec) },
+      h("img", { src: MODEL_WORK.image, alt: MODEL_WORK.title }),
+      h("span", null, h("b", null, "Работа модели — можно повторить"), h("small", null, MODEL_WORK.title), h("em", null, "↻ Повторить с теми же настройками"))));
     if (opts.extra) body.append(opts.extra);
     return block("gb-engine", num, "🧠", opts.title || "Модель (кто рисует)", "какого «художника» нанять",
       body, opts.hint || `Модель — это <b>обученная нейросеть</b>: каждая умеет свой стиль. «Фото» рисует реалистично и понимает русский, «Аниме» — рисованные иллюстрации. Нажми на карточку, чтобы выбрать. <span class="no">Не стоит</span> выбирать аниме-модель для фотографии — получится мультяшно.`);
   }
   function engineSingle(num, id, title, why) {
     const e = S.schema.engines.find(x => x.id === id);
-    const body = e.available
-      ? h("div", { class: "eng-single" }, h("b", null, "🎬 " + e.name + " — "), e.desc, " ⏱ ", e.speed)
-      : h("div", { class: "eng-single", style: "border-color:var(--danger)" }, h("b", null, e.name + " не готова: "), "нет файлов ", (e.missing || []).join(", "), ". Положи их в ComfyUI\\models.");
+    const body = h("div", null,
+      e.available
+        ? h("div", { class: "eng-single" }, h("b", null, "🎬 " + e.name + " — "), e.desc, " ⏱ ", e.speed)
+        : h("div", { class: "eng-single", style: "border-color:var(--danger)" }, h("b", null, e.name + " не готова: "), "нет файлов ", (e.missing || []).join(", "), ". Положи их в ComfyUI\\models."),
+      h("button", { class: "btn-sm gx-add-model", type: "button", onclick: () => window.GenExt && GenExt.openModels("video") }, "＋ Добавить модель"));
     return block("gb-engine", num, "🧠", title || "Модель (кто делает)", why, body,
       "Для видео нужна отдельная модель — <b>Wan 2.2</b>. Она берёт кадр и «дорисовывает» движение по описанию. На этом ПК ролик занимает около 40–45 минут.");
   }
@@ -326,14 +344,24 @@ const Gen = (() => {
       opts.hint || `<b>Пропорции</b> — как кадр у фотографии: портрет для телефона, широкий для заставки. <b>Варианты</b> — нейросеть каждый раз рисует по-разному, из 2–4 проще выбрать лучшее. <b>Зерно</b> — «кубик»: одинаковые настройки и зерно дают одну и ту же картинку, пустое поле = каждый раз новая. <span class="no">Не стоит</span> ставить максимум мегапикселей «на всякий случай» — это медленнее, а на 8-ГБ видеокарте может не хватить памяти.`);
   }
 
+  function blockNegative(num) {
+    const e = eng() || {};
+    const supported = !!e.negative;
+    const area = textArea(() => supported ? (S.negative || e.default_negative || "") : "", v => { S.negative = v; },
+      supported ? "Напр.: watermark, text, blurry, bad hands" : "У выбранной модели негативного промпта нет", false);
+    area.disabled = !supported;
+    return block("gb-negative", num, "🚫", "Негативный промпт", supported ? "что не должно попасть в результат" : "выбранная модель его не использует", area,
+      supported ? "Отдельно перечисли дефекты и лишние детали через запятую. Поле можно оставить пустым." : "Ideogram, FLUX и Wan не принимают негативный промпт в текущем конвейере. Выбери Qwen или SDXL-модель, если он нужен.");
+  }
+  function promptTools() {
+    return h("div", { class: "row gx-prompt-tools" }, h("button", { class: "btn-sm", type: "button",
+      onclick: () => window.GenExt && GenExt.saveCurrent(spec()) }, "☆ Сохранить промпт как шаблон"));
+  }
+
   /* ---- блок: ещё настройки ---- */
   function blockAdvanced(extra) {
     const e = eng() || {};
     const body = h("div", { class: "gb-body" });
-    if (e.negative) {
-      body.append(h("div", { class: "fld-label" }, h("b", null, "Что НЕ нужно на картинке"), " — работает у аниме-моделей и Qwen"),
-        textArea(() => S.negative || e.default_negative || "", v => { S.negative = v; }, "Напр.: watermark, text, blurry, bad hands", false));
-    }
     const row = h("div", { class: "row" });
     if (e.steps) {
       const st = h("input", { class: "gt sm", style: "width:6rem", placeholder: String(e.steps), inputmode: "numeric", title: "Шагов рисования. Больше — чуть тщательнее и дольше. По умолчанию " + e.steps });
@@ -378,12 +406,8 @@ const Gen = (() => {
     const e = eng() || {};
     const anime = e.family === "sdxl";
     const area = textArea(() => S.prompt, v => { S.prompt = v; }, anime ? PLACEHOLDER_T2I_ANIME : PLACEHOLDER_T2I);
-    const ex = h("div", { class: "ex-list" });
-    for (const [name, text] of (EXAMPLES_T2I[anime ? "anime" : "photo"])) {
-      ex.append(h("button", { class: "ex", type: "button", title: "Вставить этот пример", onclick: () => { S.prompt = text; area.value = text; area.focus(); } }, "💡 " + name + " — " + text.slice(0, 110) + "…"));
-    }
-    const body = h("div", null, area, h("div", { class: "fld-label" }, h("b", null, "Готовые примеры"), " — нажми, чтобы вставить и поправить под себя"), ex);
-    f.append(block("gb-prompt", next(), "📝", "Что нарисовать", "главный текст — описание", body, anime ? HINT_T2I_ANIME : HINT_T2I));
+    f.append(block("gb-prompt", next(), "📝", "Что нарисовать", "главный текст — описание", h("div", null, area, promptTools()), anime ? HINT_T2I_ANIME : HINT_T2I));
+    f.append(blockNegative(next()));
     f.append(blockSize(next()));
     f.append(blockAdvanced());
     f.append(actionsBlock("✨ Сгенерировать"));
@@ -425,10 +449,8 @@ const Gen = (() => {
     // нейросеть
     const isSdxl = (eng() || {}).family === "sdxl";
     const area = textArea(() => S.prompt, v => { S.prompt = v; }, isSdxl ? PLACEHOLDER_RESTYLE : PLACEHOLDER_EDIT);
-    const presets = h("div", { class: "chips" });
-    if (!isSdxl) for (const [name, text] of EDIT_PRESETS) presets.append(h("button", { class: "chip" + (S.prompt === text ? " on" : ""), type: "button", title: "Вставить и поправь текст в [скобках] под себя", onclick: () => { S.prompt = text; area.value = text; area.focus(); } }, name));
-    const body = h("div", null, area, isSdxl ? null : h("div", { class: "fld-label" }, h("b", null, "Готовые рецепты"), " — нажми, текст подставится; поменяй слова в [скобках]"), presets);
-    f.append(block("gb-ai", next(), "✏️", isSdxl ? "В каком стиле перерисовать" : "Что изменить (нейросеть)", "одно изменение за раз", body, isSdxl ? HINT_RESTYLE : HINT_EDIT));
+    f.append(block("gb-ai", next(), "✏️", isSdxl ? "В каком стиле перерисовать" : "Что изменить (нейросеть)", "одно изменение за раз", h("div", null, area, promptTools()), isSdxl ? HINT_RESTYLE : HINT_EDIT));
+    f.append(blockNegative(next()));
     f.append(blockEngine(next(), "edit", { title: "Чем обрабатывать", short: true }));
     let extra = null;
     if (!isSdxl) {
@@ -487,11 +509,7 @@ const Gen = (() => {
     f.append(blockPhotos(next(), { multi: false, title: "Стартовый кадр", why: "первый кадр ролика",
       hint: `Видео «вырастает» из одной картинки — поза на ней должна быть <b>серединой движения</b> (например, качель уже летит). Подойдёт фото или сгенерированная картинка (кнопка «🎬 Оживить» под результатом). Кадр обрежется под формат ролика 560×720 без искажений. <span class="no">Не стоит</span> брать кадр с несколькими людьми в активном движении — движение «поплывёт».` }));
     const area = textArea(() => S.prompt, v => { S.prompt = v; }, PLACEHOLDER_MOTION);
-    const ex = h("div", { class: "ex-list" });
-    for (const [name, text] of [["Качели", "девочка плавно качается вперёд и назад, волосы и платье развеваются, камера неподвижна, медленный ровный темп"], ["Портрет", "женщина медленно поворачивает голову к камере и мягко улыбается, волосы слегка колышутся, камера неподвижна"], ["Природа", "ветер плавно колышет траву и листву, облака медленно движутся, камера неподвижна"]]) {
-      ex.append(h("button", { class: "ex", type: "button", onclick: () => { S.prompt = text; area.value = text; } }, "💡 " + name + " — " + text));
-    }
-    f.append(block("gb-motion", next(), "🏃", "Что движется", "только движение, коротко", h("div", null, area, ex), HINT_MOTION));
+    f.append(block("gb-motion", next(), "🏃", "Что движется", "только движение, коротко", h("div", null, area, promptTools()), HINT_MOTION));
     f.append(blockSize(next(), { ratio: false, mp: false, count: false, title: "Случайность", why: "зерно — «кубик» ролика", ico: "⚙️", hint: "Ролик всегда 3 секунды, 16 кадров в секунду — длиннее на этой видеокарте получается шум. Зерно оставь пустым: одинаковый кадр + текст + зерно = одинаковый ролик." }));
     f.append(h("div", { class: "note warn-note", style: "max-width:46rem;margin:0 auto 12px" }, "⏱ Ролик считается около 40–45 минут. Компьютер в это время можно не трогать: вкладку «Генерация» можно закрыть — задача дойдёт до конца, результат появится в «Моих работах»."));
     f.append(actionsBlock("🎬 Сделать видео"));
@@ -560,6 +578,7 @@ const Gen = (() => {
   /* ---------- результат ---------- */
   function renderResult() {
     const R = $("gen-result"); if (!R) return;
+    if (window.GenExt && GenExt.handles(S.tab) && !S.view) { GenExt.renderResult(R); return; }
     const body = h("div", { class: "r-body" }), foot = h("div", { class: "r-foot" });
     R.innerHTML = ""; R.append(body, foot);
     const j = S.job;
@@ -668,6 +687,23 @@ const Gen = (() => {
     if (view && view.spec) btns.append(h("button", { class: "r-btn", type: "button", title: "Вернуть настройки этой работы в конструктор", onclick: () => applySpec(view.spec) }, "↻ Повторить с этими настройками"));
     if (view) btns.append(h("button", { class: "r-btn", type: "button", title: "Удалить файл с диска", onclick: async () => { if (!confirm("Удалить эту работу с компьютера?")) return; await api("delete", { paths: view.files.map(x => x.path) }); S.view = null; loadGallery(); renderResult(); } }, "🗑 Удалить"));
     foot.append(btns);
+    const savedSpec = (view && view.spec) || (j && j.spec);
+    if (savedSpec) {
+      const prompt = savedSpec.prompt || (savedSpec.batch && savedSpec.batch.prompt) || (savedSpec.collage && savedSpec.collage.bg_prompt) || "";
+      const negative = savedSpec.negative || (savedSpec.batch && savedSpec.batch.negative) || "";
+      const model = savedSpec.engine || (savedSpec.batch && savedSpec.batch.engine) || "";
+      const modelName = model === "wan" ? "Wan 2.2" : ((S.schema && S.schema.engines.find(e => e.id === model) || {}).name || model);
+      const info = h("details", { class: "r-prompt" }, h("summary", null, "📝 Промпт и настройки этой работы"));
+      if (prompt) info.append(h("div", { class: "r-prompt-text" }, prompt));
+      if (negative) info.append(h("div", { class: "r-prompt-neg" }, h("b", null, "Негативный промпт: "), negative));
+      const facts = [];
+      if (modelName) facts.push("Модель: " + modelName);
+      if (savedSpec.seed != null) facts.push("Зерно: " + savedSpec.seed);
+      if (savedSpec.ratio) facts.push("Пропорции: " + savedSpec.ratio);
+      if (savedSpec.steps) facts.push("Шаги: " + savedSpec.steps);
+      if (facts.length) info.append(h("div", { class: "r-prompt-meta" }, facts.join(" · ")));
+      foot.append(info);
+    }
     if (j && j.notes && j.notes.length) foot.append(h("div", { class: "r-notes" }, "ℹ️ " + j.notes.join(" ")));
     if (j && j.caption) foot.append(h("div", { class: "r-caption", title: "Нейросеть переписала описание в свой внутренний формат" }, "📝 " + j.caption.slice(0, 600)));
   }
@@ -679,17 +715,23 @@ const Gen = (() => {
   }
   function applySpec(sp) {
     if (!sp) return;
+    if (sp.kind === "batch" && window.GenExt) { GenExt.applyBatchSpec(sp.batch || {}); return; }
     S.tab = sp.kind || S.tab; S.job = null; S.view = null;
     if (sp.engine) S.engine = sp.engine;
     if (sp.prompt != null) S.prompt = sp.prompt;
+    if (sp.negative != null) S.negative = sp.negative;
     if (sp.ratio) S.ratio = sp.ratio;
-    if (sp.mp) S.mp = sp.mp;
+    if (sp.mp != null) S.mp = sp.mp;
     if (sp.count) S.count = sp.count;
+    if (sp.seed != null) S.seed = String(sp.seed);
+    if (sp.steps != null) S.steps = String(sp.steps);
+    if (sp.cfg != null) S.cfg = String(sp.cfg);
+    if (sp.keep != null) S.keep = sp.keep;
+    if (sp.denoise != null) S.denoise = sp.denoise;
     if (sp.magic != null) { if (S.tab === "edit") S.magicEdit = !!sp.magic; else S.magic = !!sp.magic; }
     if (sp.collage) S.collage = Object.assign({}, S.collage, sp.collage);
     if (sp.color) S.color = Object.assign({}, S.color, sp.color);
     if (sp.photos && sp.photos.length) S.photos = sp.photos.map(p => ({ path: p, url: "/file?p=" + encodeURIComponent(p), name: String(p).split(/[\\/]/).pop() }));
-    if (S.tab === "edit") S.magicEdit = sp.magic == null ? S.magicEdit : !!sp.magic;
     renderTabs(); renderForm(); renderResult();
   }
 
@@ -855,5 +897,6 @@ const Gen = (() => {
   if (document.body.classList.contains("gen-mode")) setTimeout(() => Gen.enter(), 0);   // страницу открыли сразу в режиме генерации
   document.body.classList.add("gen-ready");                                               // скрипт студии загружен
 
-  return { enter, leave, run, S, get state() { return S; } };
+  return { enter, leave, run, S, h, api, block, textArea, applySpec, enginesFor, loadSchema, loadGallery,
+    renderForm, renderTabs, renderResult, renderGallery, get state() { return S; } };
 })();
