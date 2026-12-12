@@ -7,6 +7,12 @@ const server = spawn(".venv/Scripts/python.exe", ["-u", "-c", `
 import os,tempfile,threading,time
 from klod import webui, gen
 with tempfile.TemporaryDirectory() as root:
+    from PIL import Image, ImageDraw
+    os.mkdir(os.path.join(root, "shoot"))
+    for i in range(3):
+        frame = Image.new("RGB", (2400,1600), "#506090")
+        ImageDraw.Draw(frame).line((500+i,0,500+i,1599),fill="white")
+        frame.save(os.path.join(root, "shoot", str(i)+".png"))
     gen.gen_root = lambda: root
     gen.status = lambda: {"running":False}
     webui.allowed_media_dirs = lambda: [root.lower()]
@@ -37,7 +43,7 @@ server.stdout.once("data", async message => {
   let browser;
   try {
     browser = await chromium.launch({channel:"msedge",headless:true});
-    const p = await browser.newPage({viewport:{width:1366,height:840}});
+    const p = await browser.newPage({viewport:{width:1366,height:840},deviceScaleFactor:1.5});
     p.setDefaultTimeout(7500);
     const errors = [], runs = [];
     p.on("pageerror", e => errors.push(e.message));
@@ -136,6 +142,33 @@ server.stdout.once("data", async message => {
     assert.equal(await p.locator('#gb-prompt textarea').inputValue(),"На крыше");
     assert.equal(await p.locator('.topic-preview').textContent(),saved.prompt);
     console.log("OK · сохранение темы в локальном шаблоне и восстановление");
+    await p.locator('.gen-tab[title="Съёмка"]').click();
+    await p.getByLabel("Исходная папка").fill(root+"/shoot");
+    await click("Разобрать съёмку");
+    await click("Два кадра");
+    const tiles = p.locator(".sh-tile img");
+    await tiles.nth(1).waitFor();
+    await p.locator(".sh-map img").first().click({position:{x:30,y:20}});
+    await p.waitForFunction(() => [...document.querySelectorAll(".sh-tile img")].every(i =>
+      i.naturalWidth === 768 && !i.hidden && !i.src.includes("x=50000&")));
+    const details = await tiles.evaluateAll(imgs => imgs.map(i => [
+      i.src.split("&x=")[1], Math.round(i.getBoundingClientRect().width * devicePixelRatio)]));
+    assert.deepEqual(details[0],details[1]);
+    assert.equal(details[0][1],768);
+    await click("Сделать текущим");
+    await p.keyboard.press("Digit1");
+    await p.locator(".sh-item.current.keep").waitFor();
+    assert.equal(await p.locator(".sh-panel strong").first().textContent(),"1.png");
+    await p.setViewportSize({width:720,height:800});
+    const boxes = await p.locator(".sh-panel").evaluateAll(nodes => nodes.map(n=>n.getBoundingClientRect()));
+    assert.ok(boxes[0].bottom <= boxes[1].top);
+    await p.keyboard.press("Escape");
+    await click("Резкость 1:1");
+    await tiles.first().waitFor();
+    assert.equal(await tiles.count(),1);
+    await click("К коррекции");
+    await p.locator("#sh-stage").waitFor();
+    console.log("OK · сравнение исходников, масштаб 1:1 при 150%, метка, узкое окно");
     assert.deepEqual(errors,[]);
     console.log("OK · ретушь, штамп, история, сохранение, замена файла, цвет, обязательная маска и уточнение границ");
   } catch(e) { console.error(e); process.exitCode=1; }

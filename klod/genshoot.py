@@ -464,6 +464,23 @@ def thumb(src, version):
     return buf.getvalue()
 
 
+def focus_tile(src, query):
+    """Фрагмент без ресайза и метаданных. За краем снимка оставляем тёмное поле."""
+    coords = []
+    for axis in ("x", "y"):
+        values = query.get(axis, [])
+        require(len(values) == 1 and re.fullmatch(r"[0-9]{1,6}", values[0])
+                and int(values[0]) <= 100000, "Выбери точку на снимке.")
+        coords.append(int(values[0]))
+    im = read_image(src)
+    x, y = (round((dim - 1) * pos / 100000) for dim, pos in zip(im.size, coords))
+    tile = Image.new("RGB", (768, 768), "#101014")
+    tile.paste(im, (384 - x, 384 - y))
+    buf = io.BytesIO()
+    tile.save(buf, "PNG", compress_level=1)
+    return buf.getvalue()
+
+
 def handle_get(h, path, parsed):
     q = urllib.parse.parse_qs(parsed.query)
     act = path.rsplit("/", 1)[-1]
@@ -474,13 +491,15 @@ def handle_get(h, path, parsed):
         if act == "view":
             return h._json(view(s))
         index = q.get("index", [""])[0]
-        require(act in ("thumb", "preview", "original") and index.isdecimal() and int(index) < len(s["items"]))
+        require(act in ("thumb", "preview", "original", "focus") and index.isdecimal() and int(index) < len(s["items"]))
         it = s["items"][int(index)]
         require(not it.get("error") and "stamp" in it)
         src = checked_path(s, it)
         adjustments = dict(color=it.get("color"), spots=it.get("spots"))
     with PREVIEWS:
-        if act == "thumb":
+        if act == "focus":
+            data = focus_tile(src, q)
+        elif act == "thumb":
             data = thumb(src, tuple(it["stamp"]))
         else:
             im = read_image(src, 1600)
@@ -490,7 +509,7 @@ def handle_get(h, path, parsed):
             im.save(buf, "JPEG", quality=90)
             data = buf.getvalue()
     try:
-        return h._send(200, data, "image/jpeg")
+        return h._send(200, data, "image/png" if act == "focus" else "image/jpeg")
     except ConnectionError:
         # При быстром перелистывании браузер отменяет незаконченные превью.
         return None

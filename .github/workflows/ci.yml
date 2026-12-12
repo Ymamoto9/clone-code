@@ -28,9 +28,13 @@ jobs:
 
       - name: Синтаксис JavaScript интерфейса
         run: |
-          node --check web/app.js
-          node --check web/gen.js
-          node --check web/gen_ext.js
+          Get-ChildItem web/*.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Студия — съёмка, редактор, решения и жизненный цикл ComfyUI
+        run: .venv/Scripts/python.exe -m unittest tests.test_gen_shoot tests.test_photo_metrics tests.test_photo_editor tests.test_gen_solutions tests.test_comfy_lifecycle -v
 
       - name: Проекты, история и агент (без моделей)
         run: |

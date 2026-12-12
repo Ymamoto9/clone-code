@@ -1,6 +1,7 @@
 """Изолированная проверка разбора, истории и экспорта без ComfyUI и личных фото."""
 import csv
 import hashlib
+import io
 import shutil
 import tempfile
 import threading
@@ -46,6 +47,29 @@ class ShootTests(unittest.TestCase):
 
     def scan(self):
         return self.complete(shoot.create(self.folder))
+
+    def test_native_focus_orientation_edges_and_privacy(self):
+        src = self.folder / "portrait.png"
+        photo = Image.new("RGB", (3200, 900))
+        photo.putpixel((3199, 0), (1, 200, 15))
+        photo.putpixel((3198, 0), (200, 1, 15))
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[315] = "private"
+        photo.save(src, exif=exif)
+        before = src.read_bytes()
+        data = shoot.focus_tile(src, {"x": ["100000"], "y": ["100000"]})
+        with Image.open(io.BytesIO(data)) as tile:
+            self.assertEqual(tile.size, (768, 768))
+            self.assertEqual(tile.getpixel((384, 384)), (1, 200, 15))
+            self.assertEqual(tile.getpixel((384, 383)), (200, 1, 15))
+            self.assertFalse(tile.getexif())
+        self.assertEqual(before, src.read_bytes())
+
+    def test_bad_focus_coordinates(self):
+        for values in ([], ["-1"], ["nan"], ["100001"], ["0", "1"]):
+            with self.assertRaises(gen.GenError):
+                shoot.focus_tile(None, {"x": ["0"], "y": values})
 
     def original_hashes(self):
         return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in self.folder.iterdir()}

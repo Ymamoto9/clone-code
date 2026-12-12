@@ -9,6 +9,7 @@ window.GenShoot = (() => {
   let project, projects, folder = "", output = "", index = 0, filter = "all", error = "", timer, busy = false;
   let grid = false, zoom = 1, copied, pan = [0, 0], request = 0;
   let local = false, radius = 15, light = 25, clipping = false;
+  let inspecting = false, pinned = null, point = [50000, 50000];
   const active = () => S.tab === "shoot" && document.body.classList.contains("gen-mode");
   const current = () => project?.items[index];
   const ready = () => project?.state === "ready";
@@ -46,6 +47,7 @@ window.GenShoot = (() => {
   }
   function accept(data, reset) {
     if (reset) {
+      inspecting = false; pinned = null; point = [50000, 50000];
       index = 0; filter = "all"; grid = false; zoom = 1; pan = [0, 0]; local = false;
       folder = data.folder;
       output = "";
@@ -55,7 +57,11 @@ window.GenShoot = (() => {
     const summary = { id: data.id, folder: data.folder, count: data.items.length, state: data.state };
     projects = [summary, ...(projects || []).filter(p => p.id !== data.id)];
     const list = visible();
-    if (!list.includes(index)) index = list.find(i => i > index) ?? list[0] ?? 0;
+    if (!list.includes(index)) {
+      const previous = index;
+      index = list.find(i => i > index) ?? list[0] ?? 0;
+      if (inspecting && pinned === index) pinned = previous;
+    }
     if (ready() && current()?.error && filter === "all" && reset) index = list.find(i => !data.items[i].error) ?? 0;
   }
   async function fetchProject(id, polling = false) {
@@ -90,6 +96,7 @@ window.GenShoot = (() => {
   function color(values, scope = "one") { return edit("color", { color: values, scope }); }
   function select(i) {
     if (busy || i == null) return;
+    if (inspecting && i === pinned) pinned = index;
     index = i; grid = false; refresh();
   }
   function step(dir) {
@@ -182,7 +189,12 @@ window.GenShoot = (() => {
         p.items.some(x => x.error) ? button("Повторить анализ", () => send("retry", { phase: "scan" })) : null,
         p.items.some(x => x.export_error) && p.exported === p.revision ? button("Досохранить", () => send("retry", { phase: "export" })) : null) : null,
       note("Отбор ориентировочный. Проверь лица, сценический свет и намеренное размытие.")));
-    if (it?.color && visible().length) f.append(controls(it));
+    if (it?.color && visible().length) {
+      if (inspecting && !grid) f.append(section("Проверка резкости",
+        note("Показаны исходники без коррекции. Метки и клавиши 1–4 относятся к текущему кадру."),
+        button("К коррекции", () => { inspecting = false; pinned = null; refresh(); })));
+      else f.append(controls(it));
+    }
     const run = sample => send("export", { folder: output.trim(), sample });
     const exportBox = section("Экспорт · JPEG 95%", pathField("out"),
       note("Каждый запуск создаёт новую папку. Копии сохраняются в полном размере вместе с отчётом CSV."),
@@ -264,6 +276,55 @@ window.GenShoot = (() => {
     frame.ondblclick = () => { if (!local) { zoom = zoom === 1 ? 2 : 1; pan = [0, 0]; refresh(); } };
     return frame;
   }
+  function neighbor() {
+    const items = project.items;
+    const others = items.map((_, i) => i).filter(i => i !== index && !items[i].error);
+    const rank = i => (items[i].group === current().group ? 0 : 2) +
+      ((items[i].duplicate ?? i) === (current().duplicate ?? index) ? 1 : 0);
+    return others.sort((a, b) => rank(a) - rank(b) || Math.abs(a - index) - Math.abs(b - index))[0];
+  }
+  function inspection() {
+    const box = h("div", { class: "sh-inspection" });
+    const panes = [];
+    function update() {
+      for (const { i, dot, tile, status } of panes) {
+        dot.style.left = point[0] / 1000 + "%";
+        dot.style.top = point[1] / 1000 + "%";
+        const src = url("focus", i) + "&x=" + point[0] + "&y=" + point[1];
+        if (tile.getAttribute("src") === src) continue;
+        status.textContent = "Загружаю фрагмент…";
+        tile.hidden = true;
+        tile.src = src;
+      }
+    }
+    for (const i of pinned == null ? [index] : [index, pinned]) {
+      const item = project.items[i];
+      const dot = h("span", { class: "sh-point" });
+      const status = note("");
+      const tile = h("img", { alt: "Фрагмент 1:1", draggable: "false",
+        onload: () => { status.textContent = ""; tile.hidden = false; },
+        onerror: () => { status.textContent = "Фрагмент недоступен. Проверь оригинал и повтори разбор."; } });
+      const overview = h("img", { src: url("original", i), alt: item.name, draggable: "false",
+        onclick: e => {
+          const b = overview.getBoundingClientRect();
+          point = [Math.round(100000 * (e.clientX - b.left) / b.width),
+                   Math.round(100000 * (e.clientY - b.top) / b.height)];
+          update();
+        } });
+      panes.push({ i, dot, tile, status });
+      box.append(h("div", { class: "sh-panel" },
+        row(h("strong", { class: "sh-name", title: item.name }, item.name),
+          note("Серия " + item.group + " · " + marks[item.mark]),
+          i === index ? note("Текущий") : button("Сделать текущим", () => {
+            if (!visible().includes(i)) filter = "all";
+            select(i);
+          })),
+        h("div", { class: "sh-map" }, overview, dot),
+        h("div", { class: "sh-tile" }, tile, status)));
+    }
+    update();
+    return box;
+  }
   function result(r) {
     r.replaceChildren();
     const p = project;
@@ -275,6 +336,8 @@ window.GenShoot = (() => {
       return;
     }
     const list = visible(), it = current();
+    if (it?.error || !list.length) inspecting = false;
+    if (!inspecting || pinned === index || !p.items[pinned] || p.items[pinned].error) pinned = null;
     const filters = row(button(grid ? "Кадр" : "▦ Сетка", () => { grid = !grid; refresh(); }, grid));
     for (const [key, title] of Object.entries(labels)) {
       const n = p.items.filter(x => key === "all" || (key === "error" ? failed(x) : x.mark === key)).length;
@@ -287,15 +350,26 @@ window.GenShoot = (() => {
       const hold = button("Удерживай для сравнения", () => {});
       hold.onpointerdown = e => { hold.setPointerCapture(e.pointerId); compare(true); };
       hold.onlostpointercapture = () => compare(false);
-      r.append(row(button("‹", () => step(-1)), h("strong", { class: "sh-name", title: it.name }, it.name),
-        note((list.indexOf(index) + 1) + " / " + list.length), button("›", () => step(1)), hold,
-        ...[1, 2, 4].map(z => button(z === 1 ? "Вписать" : z + "×", () => { zoom = z; pan = [0, 0]; refresh(); }, zoom === z))),
-        stage(it));
+      const candidate = it.error ? null : neighbor();
+      const tools = row(button("‹", () => step(-1)), h("strong", { class: "sh-name", title: it.name }, it.name),
+        note((list.indexOf(index) + 1) + " / " + list.length), button("›", () => step(1)));
+      if (!inspecting) tools.append(hold, ...[1, 2, 4].map(z => button(z === 1 ? "Вписать" : z + "×",
+        () => { zoom = z; pan = [0, 0]; refresh(); }, zoom === z)));
+      if (!it.error) tools.append(button(inspecting ? "Закрыть 1:1" : "Резкость 1:1", () => {
+        inspecting = !inspecting; pinned = null; refresh();
+      }, inspecting), button(pinned == null ? "Два кадра" : "Один кадр", () => {
+        inspecting = true; pinned = pinned == null ? candidate : null; refresh();
+      }, pinned != null, candidate == null));
+      r.append(tools);
+      if (inspecting) {
+        r.append(note("Нажми на миниатюру над фрагментом, чтобы выбрать точку 1:1." +
+          (pinned == null ? "" : " Лента меняет текущий кадр. Второй закреплён.")), inspection());
+      } else r.append(stage(it));
       if (!it.error) {
         r.append(note("Серия " + it.group + " · " + it.reason + (it.size ? " · " + it.size.join(" × ") : "") + " · Детали " + it.detail.toFixed(1) +
           " · Пересвет " + (it.highlights * 100).toFixed(1) + "%"),
           row(...Object.entries(marks).map(([m, label], n) => button((n + 1) + " " + label, () => mark(m), it.mark === m)),
-            note("← → кадры · пробел — до")));
+            note(inspecting ? "← → кадры · Esc — закрыть" : "← → кадры · пробел — до")));
       }
       if (it.export_error) r.append(note(it.export_error));
     }
@@ -316,13 +390,19 @@ window.GenShoot = (() => {
       const mode = e.shiftKey || e.code === "KeyY" ? "redo" : "undo";
       if (project[mode]) edit(mode);
     } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (e.code === "Space") { e.preventDefault(); compare(true); }
+      if (e.code === "Escape" && inspecting) { inspecting = false; pinned = null; refresh(); }
+      if (e.code === "Space" && !inspecting) { e.preventDefault(); compare(true); }
       if (e.code === "ArrowRight" || e.code === "ArrowLeft") { e.preventDefault(); step(e.code === "ArrowRight" ? 1 : -1); }
       if (/^Digit[1-4]$/.test(e.code) && !current().error) mark(Object.keys(marks)[Number(e.code.slice(-1)) - 1]);
     }
   });
   document.addEventListener("keyup", e => { if (e.code === "Space") compare(false); });
   window.addEventListener("blur", () => compare(false));
+  function scaleTiles() {
+    document.documentElement.style.setProperty("--sh-tile-size", 768 / window.devicePixelRatio + "px");
+  }
+  window.addEventListener("resize", scaleTiles);
+  scaleTiles();
   function lessonState() {
     return { ready: ready() && !busy, grid, zoom, clipping, local, spots: current()?.spots?.length,
       kept: project?.items.some(it => it.mark === "keep"), copied: !!copied,

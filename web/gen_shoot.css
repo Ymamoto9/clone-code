@@ -45,3 +45,18 @@
   #gen-view.shoot-mode .gen-body { grid-template-columns:1fr; grid-template-rows:minmax(380px,65%) 1fr; overflow:auto; }
   #gen-view.shoot-mode #gen-result { grid-row:1; }
 }
+.sh-inspection { display:flex; flex:1 0 310px; gap:10px; min-width:0; }
+.sh-panel { display:flex; flex:1 1 0; min-width:0; flex-direction:column; gap:6px; background:#101014;
+  padding:8px; border-radius:9px; }
+.sh-panel > .sh-row { min-height:34px; }
+.sh-map { position:relative; align-self:center; max-width:100%; }
+.sh-map img { display:block; max-width:100%; max-height:110px; cursor:crosshair; }
+.sh-point { position:absolute; width:12px; height:12px; transform:translate(-50%,-50%); pointer-events:none;
+  border:2px solid white; box-shadow:0 0 0 1px black,inset 0 0 0 1px black; border-radius:50%; }
+.sh-tile { position:relative; overflow:hidden; flex:1 0 135px; display:grid; place-items:center; }
+.sh-tile img { position:absolute; width:var(--sh-tile-size); height:var(--sh-tile-size); max-width:none;
+  max-height:none; image-rendering:pixelated; }
+@media (max-width:850px) {
+  .sh-inspection { flex-direction:column; flex-basis:auto; }
+  .sh-panel { flex-basis:285px; }
+}
