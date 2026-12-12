@@ -35,7 +35,7 @@ Endpoints:
 """
 import json, os, queue, re, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from .agent import Agent
+from .agent import Agent, build_system
 from .config import cfg, features
 from . import tools
 from . import history as hist
@@ -44,7 +44,7 @@ from . import cron as cron_mod
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
-_state_lock = threading.Lock()
+_state_lock = threading.RLock()
 _state = {
     "agent": None,
     "busy": False,
@@ -307,7 +307,9 @@ def _activity_feed(ev):
         if not a:
             return
         now = time.time()
-        if t == "step":
+        if t == "deadline":
+            a["until"] = ev["until"]
+        elif t == "step":
             a.update({"phase": "think", "text": "думаю…", "step": ev.get("n", 0),
                       "max_step": ev.get("max", 0), "model": ev.get("model", ""),
                       "gen": 0, "since": now, "tps": 0.0, "stream_phase": "", "think_tail": ""})
@@ -379,8 +381,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             with open(os.path.join(WEB_DIR, "index.html"), "rb") as f:
                 self._send(200, f.read())
-        elif path.startswith(("/vendor/", "/demo/")) or path in ("/style.css", "/app.js", "/gen.js", "/gen.css",
-                                                                   "/gen_ext.js", "/gen_ext.css"):
+        elif path.startswith(("/vendor/", "/demo/")) or path in ("/style.css", "/workspace.css", "/app.js", "/gen.js", "/gen.css",
+                                                                   "/gen_ext.js", "/gen_ext.css", "/gen_shoot.js", "/gen_shoot.css",
+                                                                   "/gen_editor.js", "/gen_editor.css", "/gen_topics.js", "/gen_topics.css"):
             fp = os.path.normpath(os.path.join(WEB_DIR, path.lstrip("/")))
             if not fp.startswith(WEB_DIR) or not os.path.isfile(fp):
                 return self._send(404, b"not found")
@@ -413,7 +416,8 @@ class Handler(BaseHTTPRequestHandler):
                 activity = dict(_state["activity"]) if _state.get("activity") else None   # копия: агент правит её из своего потока
             self._json({
                 "busy": busy,
-                "todos": tools.TODOS,
+                "last_outcome": _state.get("last_outcome"),
+                "todos": agent.todos.copy() if agent else [],
                 "model": os.path.basename(cfg("brain_model")).replace(".gguf", ""),
                 "model_mode": _state["model_mode"],
                 "model_modes": MODEL_MODES,
@@ -479,22 +483,36 @@ class Handler(BaseHTTPRequestHandler):
             from . import updater
             return updater.handle_post(self, self.path)
         if self.path == "/api/send":
-            with _state_lock:
-                if _state["busy"]:
-                    return self._json({"error": "busy"}, 409)
-                _state["busy"] = True
-            _activity_start("думаю…")
-            length = int(self.headers.get("Content-Length", 0))
-            text = json.loads(self.rfile.read(length).decode())["text"]
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length)) if length > 0 else None
+                text = body.get("text") if isinstance(body, dict) else None
+            except ValueError:
+                text = None
+            if not isinstance(text, str) or not text.strip():
+                return self._json({"error": "Нужен текст сообщения"}, 400)
+            minutes = body.get("minutes", 0)
+            if type(minutes) is not int or not 0 <= minutes <= 1440:
+                return self._json({"error": "Укажите от 1 до 1440 минут или 0 без таймера"}, 400)
             q = queue.Queue()
-            _sse_queues.append(q)
+
+            def finish_request():
+                if q in _sse_queues:
+                    _sse_queues.remove(q)
+                with _state_lock:
+                    _state["busy"] = False
+                    _state["activity"] = None
+                q.put(None)
+
             def worker():
+                result = {"type": "done", "text": "", "outcome": "complete"}
                 try:
                     def on_event(ev):
+                        if ev.get("type") == "done":
+                            result.update(outcome="complete")
+                            result.update(ev)
+                            put_sse(dict(result, type="task_end"))
+                            return
                         ev = dict(ev)
                         _activity_feed(ev)
                         if ev.get("type") == "tool_result" and ev.get("preview"):
@@ -509,7 +527,10 @@ class Handler(BaseHTTPRequestHandler):
                         if i:
                             _activity_start("задача из очереди…")
                             put_sse({"type": "queue_run", "text": t})
-                        ag.run_stream(t, on_event)
+                        if minutes and i == len(batch) - 1:
+                            ag.run_timed(t, on_event, minutes)
+                        else:
+                            ag.run_stream(t, on_event)
                     while True:                # очередь могла пополниться во время задачи
                         more = ag.drain_queue()
                         if not more:
@@ -519,15 +540,29 @@ class Handler(BaseHTTPRequestHandler):
                             put_sse({"type": "queue_run", "text": t})
                             ag.run_stream(t, on_event)
                 except Exception as e:
-                    put_sse({"type": "status", "s": "ошибка: %s" % e})
+                    result.update(outcome="error", text="Ошибка: %s" % e)
+                    put_sse({"type": "status", "s": result["text"]})
                 finally:
-                    put_sse({"type": "done", "text": ""})
                     with _state_lock:
-                        _state["busy"] = False
-                        _state["activity"] = None      # задача закончилась — «чем занят» пусто
-                    _sse_queues.remove(q)
-                    q.put(None)          # сигнал завершения насосу
-            threading.Thread(target=worker, daemon=True).start()
+                        _state["last_outcome"] = result["outcome"]
+                    put_sse(result)
+                    finish_request()
+
+            with _state_lock:
+                if _state["busy"]:
+                    return self._json({"error": "busy"}, 409)
+                _state["busy"] = True
+            try:
+                _activity_start("думаю…")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                _sse_queues.append(q)
+                threading.Thread(target=worker, daemon=True).start()
+            except Exception:
+                finish_request()
+                raise
             # качаем очередь в сокет (блокирующе — паузы между событиями нормальны)
             try:
                 while True:
@@ -568,19 +603,19 @@ class Handler(BaseHTTPRequestHandler):
             act = body.get("action", "")
             name = body.get("name", "")
             if act == "rename":
-                new, msg = projects.rename(name, body.get("new_name", ""))
-                ok = bool(new)
-                if ok and projects.active() == new:
-                    with _state_lock:
-                        _state["agent"] = None   # пути данных сменились
-                    tools.TODOS.clear()
+                with _state_lock:
+                    if _state["busy"]:
+                        return self._json({"ok": False, "msg": "Агент занят"}, 409)
+                    new, msg = projects.rename(name, body.get("new_name", ""))
+                    ok = bool(new)
+                    agent = _state["agent"]
+                    if ok and projects.active() == new and agent:
+                        agent.project = new
+                        agent.system = build_system()
+                        agent.messages[0] = {"role": "system", "content": agent.system}
             elif act == "delete":
                 msg = projects.delete(name)
                 ok = msg.startswith("Проект «") and "удалён" in msg
-                if ok:
-                    with _state_lock:
-                        _state["agent"] = None
-                    tools.TODOS.clear()
             elif act == "open":
                 target = projects.data_dir(name) if body.get("target") == "data" \
                     else projects.project_path(name)
@@ -616,20 +651,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
         elif self.path == "/api/new":
             with _state_lock:
+                if _state["busy"]:
+                    return self._json({"error": "busy"}, 409)
                 if _state["agent"] is not None:
                     _state["agent"].reset()
             self._json({"ok": True})
         elif self.path == "/api/project/switch":
-            if _state.get("busy"):
-                return self._json({"error": "busy"}, 409)
             length = int(self.headers.get("Content-Length", 0))
             name = json.loads(self.rfile.read(length).decode())["name"]
-            switched, msg = projects.switch(name)
-            if not switched:
-                return self._json({"ok": False, "msg": msg}, 400)
             with _state_lock:
+                if _state["busy"]:
+                    return self._json({"error": "busy"}, 409)
+                switched, msg = projects.switch(name)
+                if not switched:
+                    return self._json({"ok": False, "msg": msg}, 400)
                 _state["agent"] = None
-            tools.TODOS.clear()
             self._json({"ok": True, "msg": msg, "project": projects.active()})
         elif self.path == "/api/project/create":
             length = int(self.headers.get("Content-Length", 0))
@@ -760,17 +796,17 @@ class Handler(BaseHTTPRequestHandler):
                     _state["busy"] = False
                     _state["activity"] = None
         elif self.path == "/api/resume":
+            length = int(self.headers.get("Content-Length", 0))
+            sid = json.loads(self.rfile.read(length).decode())["id"]
             with _state_lock:
                 if _state["busy"]:
                     return self._json({"error": "busy"}, 409)
-            length = int(self.headers.get("Content-Length", 0))
-            sid = json.loads(self.rfile.read(length).decode())["id"]
-            msgs = hist.load(sid)
-            if msgs is None:
-                return self._json({"error": "not found"}, 404)
-            agent = get_agent()
-            agent.resume(msgs)
-            agent.session_id = sid
+                msgs = hist.load(sid)
+                if msgs is None:
+                    return self._json({"error": "not found"}, 404)
+                agent = get_agent()
+                agent.resume(msgs)
+                agent.session_id = sid
             self._json({"ok": True, "messages": [m for m in msgs if m["role"] != "system"]})
         else:
             self._json({"error": "unknown"}, 404)

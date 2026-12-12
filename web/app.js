@@ -17,7 +17,7 @@ const searchBox = document.getElementById("session-search");
 const btnProjectNew = document.getElementById("btn-project-new") || (() => {
   const b = document.createElement("button");   // кнопка живит в заголовке «Проекты» (рендер в loadSessions)
   b.id = "btn-project-new"; b.className = "sect-btn"; b.title = "Новый проект";
-  b.textContent = "＋ проект";
+  b.textContent = "＋ Создать";
   return b;
 })();
 const modelPill = document.getElementById("model-pill");
@@ -749,9 +749,11 @@ function actFinish() {
   else if (act.warn && (ls.includes("не удалось") || ls.includes("не получилось"))) {
     icon = "⚠"; text = "Ошибка";
   }
-  if (icon === "✔" && act.progressPct != null) {       // завершилось само — план выполнен
-    act.progressPct = 100;
-    act.barFill.style.width = "100%";
+  if (act.outcome === "timeout") { icon = "◷"; text = "Время истекло"; }
+  else if (act.outcome === "error") { icon = "⚠"; text = "Ошибка"; }
+  else if (act.outcome === "stopped") { icon = "■"; text = "Остановлено"; }
+  else if (act.outcome === "incomplete" || (icon === "✔" && act.progressPct != null && act.progressPct < 100)) {
+    icon = "◐"; text = "Работа не завершена";
   }
   if (act.progressPct == null) act.barEl.classList.add("hidden");   // «бегущая» полоса — только пока идёт работа
   act.iconEl.textContent = icon;
@@ -796,7 +798,8 @@ async function actPollState() {
   let st;
   try { st = await (await fetch("/api/state")).json(); } catch (e) { return; }
   if (!act || !act.live) return;
-  if (!st.busy) { finish(); return; }        // задача закончилась, пока страница была без SSE
+  renderTodos(st.todos);
+  if (!st.busy) { act.outcome = st.last_outcome; finish(); return; }        // задача закончилась, пока страница была без SSE
   actFromState(st.activity);
 }
 
@@ -1040,11 +1043,11 @@ async function loadSessions() {
     const pinHead = document.createElement("div");
     pinHead.className = "sidebar-section pin-head";
     pinHead.innerHTML = `<span class="sect-ico">📌</span>Закреплённые`;
-    sessionsBox.appendChild(pinHead);
+    if (pinned.length) sessionsBox.appendChild(pinHead);
     const hint = document.createElement("div");
     hint.className = "side-hint";
     hint.textContent = "Shift-клик по чату, чтобы закрепить";
-    sessionsBox.appendChild(hint);
+    if (pinned.length) sessionsBox.appendChild(hint);
     if (pinned.length) {
       const box = document.createElement("div");
       box.className = "proj-sessions";
@@ -1057,7 +1060,7 @@ async function loadSessions() {
   const ph = document.createElement("div");
   ph.className = "sidebar-section sect-row";
   const phLabel = document.createElement("span");
-  phLabel.innerHTML = `<span class="sect-ico">📁</span>Проекты`;
+  phLabel.innerHTML = `Проекты`;
   ph.appendChild(phLabel);
   ph.appendChild(btnProjectNew);
   sessionsBox.appendChild(ph);
@@ -1066,7 +1069,7 @@ async function loadSessions() {
     const folded = !!projFold[g.name];
     const row = document.createElement("button");
     row.className = "proj-row" + (folded ? " folded" : "");
-    row.innerHTML = `<span class="p-chev">▾</span><span class="p-icon">📁</span><span class="p-name"></span>` +
+    row.innerHTML = `<span class="p-chev">▾</span><span class="p-icon" aria-hidden="true"></span><span class="p-name"></span>` +
       (g.active ? `<span class="p-act" title="активный проект">●</span>` : "");
     row.querySelector(".p-name").textContent = g.name;
     row.title = "проект «" + g.name + "» — код: " + g.path + (g.active ? " (активный)" : "");
@@ -1245,7 +1248,7 @@ sessionsBox.addEventListener("contextmenu", e => {
 btnArchive.onclick = () => {
   archiveMode = !archiveMode;
   btnArchive.classList.toggle("on", archiveMode);
-  btnArchive.textContent = archiveMode ? "↩ к диалогам" : "🗄 архив";
+  btnArchive.textContent = archiveMode ? "↩ к диалогам" : "Архив диалогов";
   btnArchive.title = archiveMode ? "Вернуться к обычному списку" : "Показать архив";
   loadSessions();
 };
@@ -1255,10 +1258,6 @@ async function projectOp(body) {
     const r = await fetch("/api/project/op", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await r.json();
-    if (data.ok && (body.action === "delete")) {
-      clearChat("— проект удалён —");
-      crumbSession.textContent = "новый диалог";
-    }
     if (data.msg) setStatus(data.msg, !data.ok);
   } catch (e) { setStatus("ошибка: " + e.message, true); }
   await loadProjects();
@@ -1285,8 +1284,8 @@ function openProjectMenu(name, x, y) {
         navigator.clipboard.writeText(pr ? pr.path : "");
         setStatus("Путь в буфере: " + (pr ? pr.path : "?")); } },
     { sep: true },
-    { icon: "🗑", label: "Удалить проект", danger: true,
-      fn: () => askText("Удалить проект «" + name + "»? Введи его имя для подтверждения", "",
+    { icon: "🗑", label: "Убрать проект из списка", danger: true,
+      fn: () => askText("Убрать «" + name + "» из списка? Код и данные сохранятся. Введи имя проекта", "",
         v => { if (v === name) projectOp({ name, action: "delete" });
                else setStatus("имя не совпало — отмена"); }) },
   ]);
@@ -1474,12 +1473,29 @@ function answerAsk(text, btn) {
 }
 
 /* ---------- поток событий ---------- */
+const taskLimit = document.getElementById("task-limit");
+const taskNote = document.getElementById("task-limit-note");
+const defaultNote = taskNote.textContent;
+taskLimit.onchange = () => {
+  taskNote.textContent = +taskLimit.value
+    ? "Только следующая задача. Разрешения не меняются. Вопросы отложим, после проверки можем закончить раньше."
+    : defaultNote;
+};
+function showDeadline(until) {
+  taskLimit.disabled = true;
+  taskNote.textContent = "Работа до " + new Date(until * 1000).toLocaleString("ru-RU", {
+    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
+  }) + " · Вопросы отложены до отчёта";
+}
+
 async function sendStream(text) {
   const resp = await fetch("/api/send", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, minutes: Number(taskLimit.value) }),
   });
   if (resp.status === 409) { agentStatus("уже работаю над предыдущей задачей (другое окно)", true); return; }
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  taskLimit.disabled = true;
   const reader = resp.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -1492,7 +1508,10 @@ async function sendStream(text) {
     // и цикл крутится синхронно millions раз/с — страница полностью замерзает
     // (ни прогресса, ни Стопа — «стоит пару часов и ничего не делает»)
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      if (busy) throw new Error("Поток прервался до получения итога");
+      break;
+    }
     buf += dec.decode(value, { stream: true });
     let idx;
     while ((idx = buf.indexOf("\n\n")) >= 0) {
@@ -1555,14 +1574,40 @@ function handleEvent(ev, getLine, setLine, finishLine) {
       agentStatus("🕐 в очереди: «" + (ev.text || "").slice(0, 60) + "» — выполнится после текущей задачи");
       break;
     case "queue_run":
+      taskNote.textContent = "Задача из очереди · без таймера";
+      actFinish();
       actStart("из очереди: " + (ev.text || "").slice(0, 70), "работаю");
       agentStatus("▶ взял задачу из очереди");
       break;
-    case "done": if (ev.usage) updateCtx(ev.usage); finish(); break;
+    case "deadline": showDeadline(ev.until); break;
+    case "task_end": {
+      if (act) act.outcome = ev.outcome;
+      if (ev.usage) updateCtx(ev.usage);
+      if (ev.todos) renderTodos(ev.todos);
+      const shown = streamParts.join("");
+      if (ev.text && ev.text !== shown) {
+        if (shown && ev.text.startsWith(shown)) streamText(ev.text.slice(shown.length));
+        else if (shown && ev.outcome === "incomplete" && streamDiv) {
+          streamParts = [];
+          streamText(ev.text);
+        } else { streamReset(); streamText(ev.text); }
+      }
+      break;
+    }
+    case "done":
+      if (act) act.outcome = ev.outcome;
+      if (ev.usage) updateCtx(ev.usage);
+      finish();
+      break;
   }
 }
 
 function finish() {
+  if (taskLimit.disabled) {
+    taskLimit.value = "0";
+    taskLimit.disabled = false;
+    taskLimit.onchange();
+  }
   busy = false;
   actFinish();
   finishAssistant();
@@ -1834,6 +1879,7 @@ async function startTask(full) {
   try {
     await sendStream(full);
   } catch (e) {
+    if (act) act.outcome = "error";
     agentStatus("ошибка соединения: " + e.message, true);
   }
   if (busy) finish();
@@ -1847,7 +1893,8 @@ let micRec = null;   // {stream, rec, chunks, timer}
 
 function micState(cls, title) {
   btnMic.className = "round ghost mic" + (cls ? " " + cls : "");
-  btnMic.textContent = cls === "rec" ? "⏺" : cls === "busy" ? "…" : "🎤";
+  btnMic.replaceChildren(cls === "rec" ? "⏺" : cls === "busy" ? "…" :
+    lineIcon("M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 10v2a7 7 0 0 0 14 0v-2 M12 19v3"));
   if (title !== undefined) btnMic.title = title;
 }
 
@@ -1906,6 +1953,7 @@ async function micFinish() {
 }
 
 btnMic.onclick = micToggle;
+micState("");
 
 /* ---------- вложения ---------- */
 btnAttach.onclick = () => fileInput.click();
@@ -1929,11 +1977,18 @@ fileInput.onchange = async () => {
 
 /* ---------- новый диалог ---------- */
 async function doNew() {
-  await fetch("/api/new", { method: "POST" });
+  if (busy) return setStatus("Дождись завершения задачи или нажми «Стоп»", true);
+  try {
+    const response = await fetch("/api/new", { method: "POST" });
+    if (!response.ok) return setStatus(response.status === 409 ? "Агент занят" : "Не удалось открыть новый диалог", true);
+  } catch (e) {
+    return setStatus("Ошибка связи: " + e.message, true);
+  }
   currentSessionId = null;
-  clearChat("— новый диалог, память очищена —");
+  clearChat();
+  chat.append(hello);
   askBox.classList.add("hidden");
-  crumbSession.textContent = "новый диалог";
+  crumbSession.textContent = "Новый диалог";
   updateCtx(null);
   renderTodos([]);
   finish();
@@ -1947,7 +2002,7 @@ btnNew.onclick = doNew;
 searchBox.oninput = loadSessions;
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && busy) doStop();
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") { e.preventDefault(); doNew(); }
+  if (uiMode === "agent" && (e.ctrlKey || e.metaKey) && e.code === "KeyN") { e.preventDefault(); doNew(); }
 });
 input.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
@@ -1966,7 +2021,12 @@ const genApi = () => (typeof Gen !== "undefined" ? Gen : null);   // Gen — г�
 function setUIMode(mode, persist = true) {
   uiMode = mode === "gen" ? "gen" : "agent";
   document.body.classList.toggle("gen-mode", uiMode === "gen");
-  document.querySelectorAll("#mode-switch button").forEach(b => b.classList.toggle("on", b.dataset.mode === uiMode));
+  document.querySelectorAll("#mode-switch button").forEach(b => {
+    b.classList.toggle("on", b.dataset.mode === uiMode);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === uiMode));
+  });
+  updateNavigation();
+  setCanvas(false);
   if (persist) localStorage.setItem(MODE_KEY, uiMode);
   if (uiMode === "gen") { const g = genApi(); if (g) g.enter(); }
   else { const g = genApi(); if (g) g.leave(); input.focus(); }
@@ -2067,8 +2127,6 @@ async function init() {
     if (st.features && !st.features.image) {          // установщик собирал без генерации — переключателя нет
       const ms = document.getElementById("mode-switch");
       if (ms) ms.style.display = "none";
-      const p = hello.querySelectorAll("p")[1];
-      if (p) p.textContent = "Опиши задачу: уточню детали, напишу код в файлы, запущу и отлажу, сам проверю результат. Диалоги сохраняются слева — можно вернуться в любой.";
       uiMode = "agent";
     }
     setModeUI(st.model_mode || "auto");
@@ -2085,6 +2143,7 @@ async function init() {
       btnSend.disabled = true;
       btnStop.classList.remove("hidden");
       statusDot.className = "busy";
+      if (st.activity.until) showDeadline(st.activity.until);
       actStart(st.activity.text || "работаю…", "работаю");
       if (st.activity.started) act.t0 = st.activity.started * 1000;
       act.todos = st.todos || [];
@@ -2109,11 +2168,95 @@ statusDot.onclick = () => {
 };
 statusDot.title = "Что делает агент — клик: подробности";
 
-/* приветствие */
-const hello = document.createElement("div");
-hello.className = "msg klod";
-hello.innerHTML = `<div class="who">Clone Code</div>
-<div class="bubble-md"><p>Привет! Я — твой локальный агент на твоих моделях, без цензуры.</p>
-<p>Опиши задачу: уточню детали, напишу код в файлы, запущу и отлажу, сгенерирую картинки и видео через ComfyUI и сам проверю результат. Диалоги сохраняются слева — можно вернуться в любой.</p>
-<p style="color:var(--muted)"><code>/help</code> — команды · <code>Ctrl+N</code> — новый диалог · <code>Esc</code> — остановить.</p></div>`;
-chat.appendChild(hello);
+/* Общая навигация */
+const navToggle = document.getElementById("nav-toggle");
+const previewToggle = document.getElementById("preview-toggle");
+const compactWindow = matchMedia("(max-width: 1030px)");
+function updateNavigation() {
+  const hidden = compactWindow.matches || localStorage.getItem("clone_hide_" + uiMode) === "1";
+  document.body.classList.toggle("nav-hidden", hidden);
+  navToggle.setAttribute("aria-expanded", String(!hidden));
+  navToggle.setAttribute("aria-controls", uiMode === "gen" ? "studio-nav" : "sidebar");
+}
+function closeDrawer() {
+  if (compactWindow.matches) updateNavigation();
+}
+function setCanvas(full) {
+  document.body.classList.toggle("canvas-full", full);
+  previewToggle.textContent = full ? "К настройкам" : "Развернуть холст";
+  previewToggle.setAttribute("aria-pressed", String(full));
+}
+previewToggle.onclick = () => setCanvas(!document.body.classList.contains("canvas-full"));
+navToggle.onclick = () => {
+  setCanvas(false);
+  const hidden = document.body.classList.toggle("nav-hidden");
+  navToggle.setAttribute("aria-expanded", String(!hidden));
+  if (!compactWindow.matches) localStorage.setItem("clone_hide_" + uiMode, hidden ? "1" : "0");
+};
+compactWindow.addEventListener("change", updateNavigation);
+document.addEventListener("click", e => {
+  if (e.target.closest("#btn-new, .session-item, #btn-project-new") ||
+      (e.target.closest("#main") && !navToggle.contains(e.target))) closeDrawer();
+});
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey && e.code === "KeyB") { e.preventDefault(); navToggle.click(); }
+});
+updateNavigation();
+
+function lineIcon(path) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("line-icon");
+  const stroke = document.createElementNS(ns, "path");
+  stroke.setAttribute("d", path);
+  svg.append(stroke);
+  return svg;
+}
+document.querySelector('[data-mode="agent"]').prepend(lineIcon("M3 4h18v13H9l-6 4z M8 9h8 M8 12h5"));
+document.querySelector('[data-mode="gen"]').prepend(lineIcon("M3 5h18v15H3z M3 17l6-6 6 6 3-3 3 3 M16 9h1"));
+btnAttach.replaceChildren(lineIcon("M20 11l-9 9a6 6 0 0 1-8-8l10-10a4 4 0 0 1 6 6l-10 10a2 2 0 0 1-3-3l9-9"));
+btnCompact.prepend(lineIcon("M3 5h18 M6 10h12 M9 15h6 M12 19v2"));
+for (const el of [modelTag, document.getElementById("autonomy-tag"), document.getElementById("ctx-meter")]) {
+  el.tabIndex = 0;
+  el.setAttribute("role", "button");
+  el.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.click(); }
+  });
+}
+
+/* Стартовые действия заполняют черновик. Отправляет его пользователь. */
+const hello = document.createElement("section");
+hello.id = "welcome";
+hello.innerHTML = `<div class="signal" aria-hidden="true"><img src="/vendor/clone.png" alt=""></div>
+  <h1>С чего начнём?</h1>
+  <p>Опиши задачу своими словами или выбери пример</p>
+  <div class="starters"></div>`;
+const signal = hello.querySelector(".signal");
+const wave = lineIcon("");
+wave.setAttribute("viewBox", "0 0 720 110");
+wave.replaceChildren();
+for (let i = 0; i < 24; i++) {
+  const path = document.createElementNS(wave.namespaceURI, "path");
+  path.setAttribute("d", `M0 55 C130 ${135-i*4} 174 ${-85+i*6} 310 55 S505 ${176-i*7} 585 55 S690 ${33+i*3} 720 52`);
+  path.setAttribute("stroke", `hsl(${251-i*3} 89% 73% / .48)`);
+  wave.append(path);
+}
+signal.prepend(wave);
+for (const [label, hint, path, draft] of [
+  ["Написать код", "От идеи до прототипа", "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18", "Помоги создать прототип приложения. Сначала уточни требования и предложи план. Идея — "],
+  ["Разобрать проект", "Структура и запуск", "M3 5h7l2 3h9v12H3z M7 12h10 M7 16h6", "Изучи текущий проект без изменений. Объясни, как он устроен и как его запустить."],
+  ["Найти ошибку", "Причина и исправление", "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6 M10 7v4 M10 13v.2", "Помоги найти причину ошибки и предложи исправление. Вот что происходит — "]
+]) {
+  const button = document.createElement("button");
+  button.innerHTML = `<strong>${label}</strong><span>${hint}</span>`;
+  button.prepend(lineIcon(path));
+  button.onclick = () => {
+    input.value += (input.value ? "\n" : "") + draft;
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+  };
+  hello.querySelector(".starters").append(button);
+}
+chat.append(hello);

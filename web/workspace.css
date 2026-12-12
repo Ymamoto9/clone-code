@@ -1,0 +1,158 @@
+/* Clone Code · общая рабочая область */
+:root {
+  color-scheme: dark;
+  --bg:#101117; --bg-sidebar:#15161e; --card:#1c1e29; --card-2:#272a38;
+  --border:#303341; --text:#f1f2fa; --muted:#b0b4c9; --muted-2:#9298b1;
+  --accent:#b4a5ff; --accent-dark:#5946cd; --ok:#69dcc1; --warn:#ffcd7a;
+  --danger:#ff777e; --primary:#6851de; --selected:#302951;
+  accent-color:var(--primary); scrollbar-color:#3a3c50 transparent; scrollbar-width:thin;
+}
+button,input,textarea,select { font-family:inherit }
+button:focus-visible, [role=button]:focus-visible { outline:2px solid var(--ok); outline-offset:2px }
+.line-icon { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.75 }
+#sidebar,#studio-nav { width:15.5rem; padding:0 14px 14px; background:var(--bg-sidebar); border-right:1px solid var(--border); flex:none }
+#studio-nav { display:none; flex-direction:column; gap:8px }
+.gen-mode #studio-nav { display:flex }
+.nav-hidden :is(#sidebar,#studio-nav), .canvas-full #studio-nav { display:none }
+.brand { min-height:64px; padding:0 6px }
+.brand img { width:32px; height:32px }
+.brand-name { font-size:1.02rem; letter-spacing:-.03em }
+.side-action,.btn-gen,.round.send:enabled { background:var(--primary); color:white }
+.side-action:hover,.btn-gen:enabled:hover,.round.send:enabled:hover { background:var(--accent-dark) }
+#btn-new { padding:11px 12px }
+.side-search input { font-size:.81rem; padding:9px 10px }
+.sidebar-section { font-size:.68rem; font-weight:600; color:var(--muted-2); padding:16px 8px 5px }
+.sect-btn,.session-item,.empty-note { font-size:.8rem }
+.p-icon { width:15px; height:11px; border:1.5px solid var(--accent); border-radius:2px; position:relative }
+.p-icon:before { content:""; position:absolute; top:-4px; left:-1px; border:1px solid var(--accent); border-bottom:0; width:6px; height:3px; border-radius:2px 2px 0 0 }
+.session-item.active,.gen-tab.on,.chip.on { background:var(--selected); color:#ddd6ff }
+#todos { max-height:22vh; overflow:auto }
+#chat-header { min-height:64px; background:var(--bg); grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); padding:8px 18px }
+#nav-toggle,#btn-compact { display:flex; align-items:center; gap:6px; padding:7px; color:var(--muted) }
+#nav-toggle { flex:none }
+#studio-title,#preview-toggle,.gen-mode #crumb-session { display:none }
+.gen-mode #studio-title,.gen-mode #preview-toggle { display:block }
+#preview-toggle { justify-self:end }
+#mode-switch { border-radius:13px; padding:4px; background:#191b25 }
+#mode-switch button { display:flex; align-items:center; gap:8px; padding:7px 18px; font-size:.83rem; border-radius:9px }
+#mode-switch button.on { background:var(--selected); color:#e3ddff; box-shadow:inset 0 0 0 1px #544987 }
+#chat { background:radial-gradient(ellipse at 50% 34%, #1a192a, transparent 64%) }
+#welcome { display:none; text-align:center; width:min(100%,44rem); margin-block:auto; padding-block:15px }
+#chat:has(> #welcome:only-child) { display:flex; flex-direction:column }
+.gen-mode #chat:has(> #welcome:only-child) { display:none }
+#welcome:only-child { display:block }
+.signal { display:grid; place-items:center }
+.signal > * { grid-area:1/1 }
+.signal img { width:4.15rem; filter:drop-shadow(0 6px 20px #8566ff55) }
+.signal svg { width:100%; height:auto; stroke-width:.9; mask-image:linear-gradient(90deg, transparent,#000 22%,#000 78%,transparent) }
+#welcome h1 { font-size:clamp(1.7rem,3vw,2.4rem); letter-spacing:-.04em; font-weight:600; margin:4px 0 }
+#welcome p { color:var(--muted); font-size:.94rem }
+.starters { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:32px }
+.starters button { display:grid; gap:5px; background:linear-gradient(140deg,#202131,#191b25); border:1px solid var(--border); color:var(--text); text-align:left; font:inherit; border-radius:15px; padding:17px; cursor:pointer }
+.starters button:hover { border-color:var(--accent); background:var(--card-2) }
+.starters svg { margin-bottom:9px; color:var(--accent); width:23px; height:23px }
+.starters button:nth-child(2) svg { color:var(--ok) }
+.starters button:last-child svg { color:#ffb788 }
+.starters span { font-size:.79rem; color:var(--muted) }
+#composer-wrap { padding-bottom:18px }
+#composer,.task-timing { max-width:51rem }
+#composer { padding:15px; border-radius:20px; box-shadow:0 10px 30px #0002 }
+#composer:focus-within { border-color:#7666ba; box-shadow:0 0 0 3px #8e77ff10 }
+#input { font-size:1rem }
+#btn-send { font-size:1.35rem }
+.task-timing { padding:5px 6px 0; font-size:.77rem }
+#task-limit-note { text-align:right }
+#gen-tabs { flex-direction:column; flex-wrap:nowrap; overflow:auto; gap:4px }
+.gen-tab { display:flex; align-items:center; gap:11px; background:transparent; border-color:transparent; padding:11px; font-size:.87rem; text-align:left }
+.gen-tab.on { border-color:#50457d; font-weight:600 }
+.gen-tab:hover { background:var(--card-2); border-color:transparent }
+.gen-top { padding:7px 18px; background:var(--bg-sidebar) }
+#studio-section { font-weight:600 }
+#gen-comfy-wrap { margin-left:auto }
+#gen-form { padding:14px 16px 24px }
+.gen-body { grid-template-columns:minmax(380px, min(46%, 42rem)) minmax(0,1fr) }
+#gen-result { background-color:#0d0e14; background-image:radial-gradient(#252636 1px,transparent 1px); background-size:18px 18px }
+.canvas-welcome { display:grid; justify-items:center; gap:8px; max-width:17rem }
+.canvas-welcome svg { width:60px; height:60px; padding:14px; background:var(--selected); color:var(--accent); border-radius:18px; margin-bottom:6px }
+.canvas-welcome b { font-size:1rem; font-weight:600 }
+.schema { gap:6px }
+.step-link { background:none; border:none; color:var(--muted); cursor:pointer; padding:4px; font:inherit; font-size:.78rem }
+.step-link:hover { color:var(--accent); text-decoration:underline }
+.gb { padding:15px }
+.gb-num { background:var(--selected); color:#d5caff }
+.gb-title { font-size:.93rem }
+.gb-why,.gb-hint,.schema .sch-toggle { font-size:.75rem }
+.sol-cards button { text-align:left }
+.sol-cards :is(b,small) { padding-inline:10px }
+.sol-cards button[aria-pressed=true] { background:var(--selected) }
+.canvas-full #gen-view .gen-body { grid-template-columns:minmax(0,1fr); grid-template-rows:1fr }
+.canvas-full #gen-view :is(#gen-form,#gen-tutor,.gen-gallery,.gen-top) { display:none }
+@media(max-width:1030px) {
+  #sidebar,#studio-nav { position:fixed; inset:64px auto 0 0; z-index:65; box-shadow:16px 20px 50px #0008 }
+  #app .brand { display:none }
+  #sidebar { padding-top:12px }
+}
+@media(max-width:760px) {
+  #chat-header { gap:4px; padding:6px }
+  #mode-switch button { padding:7px 9px }
+  #studio-title,#crumb-session,.gen-mode #studio-title,#studio-section { display:none }
+  #btn-compact { font-size:0; gap:0 }
+  #preview-toggle { font-size:.7rem; white-space:normal }
+  #chat,#composer-wrap { padding-inline:12px }
+  .starters { gap:6px }
+  .starters button { padding:10px }
+  .starters span { display:none }
+  .composer-toolbar { flex-wrap:wrap }
+  #task-limit-note { display:none }
+  body:not(.canvas-full) #gen-view:not(.shoot-mode) .gen-body { display:flex; flex-direction:column; overflow:auto }
+  #gen-view:not(.shoot-mode) #gen-form { flex:none; overflow:visible }
+  #gen-view:not(.shoot-mode) #gen-result { flex:1 0 60vh }
+  .gen-top { padding:6px }
+}
+@media(max-height:680px) {
+  .signal { display:none }
+  .starters { margin-top:14px }
+  #composer-wrap { padding-bottom:8px }
+}
+
+.example-image { cursor:default; object-fit:contain; height:100%; min-width:0 }
+.example-bar { display:flex; align-items:center; gap:5px; flex-wrap:wrap }
+.example-bar strong { margin-right:auto; font-size:.84rem; font-weight:600 }
+.example-bar [aria-pressed=true] { color:#e4ddff; border-color:var(--accent); background:var(--selected) }
+#gen-form:has(#sol-example) .gen-actions { position:sticky; bottom:-24px; padding:10px 0; background:var(--bg); border-top:1px solid var(--border); z-index:2 }
+#gen-form:has(#sol-example) .btn-gen { flex:1; padding:11px 12px }
+#gen-form { scroll-padding-bottom:84px }
+
+.drop > svg { display:block; margin:0 auto 8px; width:24px; height:24px; color:var(--accent) }
+.example-bar { min-width:0 }
+.gen-actions .chip { font-size:.8rem; padding:9px 14px }
+#gen-result .r-foot strong { overflow-wrap:anywhere }
+#gen-view.shoot-mode #studio-section { display:none }
+.signal svg { overflow:visible }
+
+.eng.off { opacity:1; background:var(--bg-sidebar); color:var(--muted) }
+.eng.off .model-missing { color:var(--warn) }
+@media(max-width:760px) {
+  #gen-view:not(.shoot-mode) #gen-result { min-height:60vh }
+  .gen-top #gen-comfy { max-width:32vw }
+  #gen-form:has(#sol-example) .gen-actions { bottom:0 }
+}
+
+/* Подсказки над рабочей областью сохраняют ширину холста и сетки съёмки. */
+#studio-learn { padding:5px 12px; border-radius:8px }
+#gen-tutor { flex:none; max-height:32vh; padding:10px 16px; border:0; border-bottom:1px solid var(--border); overflow:auto }
+#gen-tutor.menu { max-height:45vh }
+#gen-tutor .tut-lessons { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)) }
+.tut-lesson.current { border-color:var(--accent) }
+#gen-tutor .tut-btns { flex-flow:row wrap; align-items:center; gap:8px; margin-top:6px }
+#gen-tutor .tut-btns button { padding:6px 10px; flex:none; font-size:.8rem }
+#gen-tutor .tut-step { margin:0 }
+#gen-tutor .tut-tip { margin:4px 0 }
+#gen-tutor .tut-head { flex-wrap:wrap }
+#gen-tutor .tut-title { min-width:140px }
+#gen-tutor .tut-body p { margin:2px 0 }
+#gen-view .tut-focus, #preview-toggle.tut-focus, #mode-switch.tut-focus { outline:2px solid var(--accent); outline-offset:-2px }
+@media(max-width:760px) {
+  #gen-tutor { padding:8px; max-height:35vh }
+  #gen-tutor .tut-btns { gap:3px }
+}

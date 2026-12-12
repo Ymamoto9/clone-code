@@ -1,4 +1,4 @@
-/* Clone Code — тёмная тема в духе Kimi Code (#121212) с акцентом Hermes */
+/* Clone Code · базовые стили */
 :root {
   --bg: #121212;            /* фон окна (как у Kimi) */
   --bg-sidebar: #161616;
@@ -239,7 +239,7 @@ body {
   padding: 8px 12px; cursor: pointer; font-size: 0.8125rem;
 }
 .ask-opt:hover { border-color: var(--accent); }
-.ask-opt.picked { border-color: var(--accent); background: rgba(217,119,87,.12); }
+.ask-opt.picked { border-color: var(--accent); background: rgba(162,140,255,.12); }
 
 /* статус-строка */
 .status-line { color: var(--muted); font-style: italic; font-size: 0.75rem; margin: 4px 0 10px; }
@@ -613,3 +613,10 @@ body {
 .update-detail { color: var(--muted); font-size: .75rem; line-height: 1.5; }
 .update-link { color: var(--accent); font-size: .75rem; text-decoration: none; }
 .update-status { color: var(--muted); font-size: .75rem; line-height: 1.45; min-height: 1em; }
+
+.task-timing { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; color: var(--muted); font-size: .75rem; }
+.task-timing select { color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; font: inherit; }
+.task-timing select:focus-visible { outline: 2px solid var(--accent); }
+.task-timing select:disabled { opacity: .8; }
+.task-timing #task-limit-note { flex: 1 1 15rem; }
+.task-timing:has(select:enabled option:checked:not([value="0"])) label { color: var(--accent); }

@@ -31,7 +31,7 @@ projects.list = lambda: [{"name": "test", "path": CODE, "active": True}]
 projects.ensure_dirs = lambda: None
 
 import klod.history as hist
-hist.save = lambda msgs, sid=None: sid or "s1"
+hist.save = lambda msgs, sid=None, project=None: sid or "s1"
 hist.lst = lambda **k: []
 hist.tree = lambda **k: []
 
@@ -93,6 +93,8 @@ st, body = req("/api/autonomy", {"mode": "чушь"})
 check("autonomy POST: неизвестный режим отклонён", json.loads(body).get("ok") is False)
 
 html = req("/")[1].decode()
+check("workspace: стили и значок доступны", "/workspace.css" in html and
+      b"#studio-nav" in req("/workspace.css")[1] and req("/vendor/clone.png")[1].startswith(b"\x89PNG"))
 check("index: пилюля автономности на месте", "autonomy-tag" in html and "autonomy-menu" in html)
 check("index: модалка стиринга на месте", "steer-modal" in html and "steer-now" in html)
 check("index: проводник для проекта (np-pick)", "np-pick" in html and "np-list" not in html)
@@ -112,4 +114,4 @@ check("реальный config.json не изменился", REAL_CFG_MD5_0 == 
 print()
 print("ИТОГ: %d проверок, %d провалено" % (len(ok), ok.count(False)))
 sys.stdout.flush()
-os._exit(0)
+os._exit(int(not all(ok)))

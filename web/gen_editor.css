@@ -1,0 +1,49 @@
+/* Фото: инструменты, холст, инспектор и лента открытых файлов. */
+#gen-view.photo-mode .gen-body:not(.tutor) { display:grid; grid-template-columns:minmax(0,1fr) clamp(308px,26vw,390px); grid-template-rows:minmax(0,1fr); overflow:hidden; }
+.photo-mode .gen-body:not(.tutor) #gen-form { grid-area:1/2; padding:0 12px 20px; border-left:1px solid var(--border); }
+.photo-mode .gen-body:not(.tutor) #gen-result { grid-area:1/1; min-height:0; }
+.photo-mode #gen-result { position:relative; border:none; background:#14151b; }
+.photo-mode .gen-body:not(.tutor) .schema,.photo-mode #gen-form .gb-num,.photo-mode #gen-form .gb-why { display:none; }
+.photo-mode .gen-body:not(.tutor) .gb { padding:12px; }
+.photo-mode .gen-gallery:not(.collapsed) #gen-gallery-list { max-height:72px; }
+.photo-mode .gen-gallery .gg-item { height:54px; }
+.photo-mode .gen-gallery .gg-item img { max-height:100%; }
+.photo-mode .edit-source-title,.photo-mode .edit-source + .r-foot .r-status { display:none; }
+.photo-mode .edit-source + .r-foot { padding:2px 12px 6px; }
+.photo-mode .edit-mask-editor { padding:6px 10px 0; gap:5px; }
+.photo-mode .edit-mask-status { min-height:1.4em; font-size:12px; }
+.photo-mode .edit-mask-size { display:grid; gap:8px; align-items:center; grid-template-columns:auto minmax(50px,190px) 28px auto; font-size:12px; }
+.photo-mode .edit-mask-viewport { background:#202127; border-radius:4px; min-width:0; }
+.pd-work { display:grid; flex:1; grid-template-columns:38px minmax(0,1fr); min-height:0; gap:8px; }
+.pd-rail { display:flex; flex-direction:column; gap:4px; align-items:center; overflow:auto; scrollbar-width:thin; }
+.pd-rail button { display:grid; place-items:center; background:none; color:#b6bac8; border:1px solid transparent; border-radius:7px; padding:7px; cursor:pointer; }
+.pd-rail button:nth-child(3) { margin-top:10px; }
+.pd-rail button:hover { color:white; background:#333540; }
+.pd-rail button.on { color:#eeeaff; background:#4d4078; border-color:#8473bd; }
+.pd-rail svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round; }
+.pd-paint,.pd-color { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.pd-layer { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.pd-layer ~ .edit-mask-canvas { opacity:.09 !important; }
+.photo-mode:is([data-photo-panel="color"],[data-photo-panel="crop"]) :is(.edit-mask-canvas,.pd-cursor) { visibility:hidden; }
+.pd-cursor { position:absolute; pointer-events:none; transform:translate(-50%,-50%); border:1px solid white; border-radius:50%; box-shadow:0 0 0 1px #000b; }
+.pd-before :is(.pd-paint,.pd-color,.edit-mask-canvas) { visibility:hidden; }
+.pd-film { display:flex; order:5; flex:none; gap:6px; padding:6px 12px; border-top:1px solid var(--border); overflow-x:auto; align-items:center; }
+.pd-film button:not(.r-btn) { cursor:pointer; padding:2px; border:2px solid transparent; border-radius:5px; background:#07080c; }
+.pd-film button.on { border-color:var(--accent); }
+.pd-film img { display:block; width:62px; height:43px; object-fit:contain; }
+.pd-film .r-btn { flex:none; }
+.pd-tabs { display:grid; grid-template-columns:repeat(4,1fr); gap:3px; margin:0 0 12px; padding:10px 0; background:var(--bg); position:sticky; top:0; z-index:4; }
+.pd-tabs .chip { font-weight:600; padding:9px 3px; border-radius:6px; white-space:nowrap; }
+.pd-ai { display:grid; gap:10px; }
+.pd-ai .gt { min-height:105px; }
+.photo-mode .slider-row { display:grid; grid-template-columns:minmax(90px,1fr) minmax(72px,1fr) 32px; font-size:12px; gap:6px; }
+.photo-mode .slider-row input { min-width:0; width:100%; }
+.photo-mode .gen-actions { position:sticky; bottom:-20px; background:var(--bg); padding:10px 0; z-index:3; }
+.photo-mode .btn-gen { flex:1; }
+.photo-mode .pd-drop::after { content:"Отпусти, чтобы открыть новое фото"; position:absolute; inset:8px; display:grid; place-items:center; border:2px dashed #b6a4ff; background:#241e43da; color:white; pointer-events:none; z-index:20; }
+body.canvas-full #gen-view.photo-mode .gen-body { grid-template-columns:minmax(0,1fr); }
+@media(max-width:800px) {
+  body:not(.canvas-full) #gen-view.photo-mode .gen-body:not(.tutor) { display:flex; flex-direction:column; overflow:auto; }
+  body:not(.canvas-full) #gen-view.photo-mode .gen-body:not(.tutor) #gen-result { order:-1; min-height:520px; flex:none; height:72vh; }
+  body:not(.canvas-full) #gen-view.photo-mode .gen-body:not(.tutor) #gen-form { overflow:visible; }
+}

@@ -629,7 +629,7 @@ const GenExt = (() => {
       draft = { kind: "batch", prompt: b.prompt || "", negative: b.negative || "", engine: b.engine || "", batch: b, opts: {}, adult: S.adult };
     } else {
       const opts = {};
-      for (const k of ["ratio", "mp", "count", "seed", "steps", "cfg", "keep", "denoise", "magic", "collage", "color"]) if (sp[k] != null) opts[k] = clone(sp[k]);
+      for (const k of ["ratio", "mp", "count", "seed", "steps", "cfg", "keep", "denoise", "magic", "maskRequired", "collage", "color", "topic"]) if (sp[k] != null) opts[k] = clone(sp[k]);
       draft = { kind: sp.kind || S.tab, prompt: sp.prompt || "", negative: sp.negative || "", engine: sp.engine || S.engine, opts, batch: null, adult: !!sp.adult };
     }
     editPrompt(draft);

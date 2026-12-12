@@ -18,7 +18,7 @@
   padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-2); color: var(--text);
   text-align: left; cursor: pointer; font: inherit;
 }
-.model-work:hover { border-color: var(--accent); background: rgba(217,119,87,.08); }
+.model-work:hover { border-color: var(--accent); background: rgba(162,140,255,.08); }
 .model-work img { width: 88px; height: 88px; object-fit: cover; border-radius: 9px; }
 .model-work b, .model-work small, .model-work em { display: block; }
 .model-work b { font-size: .8125rem; }

@@ -1,0 +1,17 @@
+.topic-panel { margin: 0 0 12px; font-size:13px; min-width:0 }
+.topic-tabs { display:flex; flex-wrap:wrap; gap:5px }
+.topic-tabs button,.topic-row button { font:inherit; border:1px solid var(--border); background:var(--card-2); color:var(--text); padding:6px 10px; border-radius:9px; cursor:pointer }
+.topic-tabs button:hover,.topic-row button:enabled:hover { border-color:var(--accent) }
+.topic-tabs [aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:var(--selected) }
+.topic-row { display:flex; justify-content:space-between; align-items:center; gap:6px; margin:9px 0; color:var(--muted); font-size:12px }
+.topic-row button { padding:4px 6px; background:none }
+.topic-row button:disabled { opacity:.45; cursor:default }
+.topic-panel details { border-top:1px solid var(--border); margin:0 }
+.topic-panel summary { cursor:pointer; padding:9px 0; font-weight:550 }
+.topic-panel small,.topic-panel details:last-child summary { color:var(--accent) }
+.topic-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); gap:8px; padding:2px 0 12px }
+.topic-grid label { display:grid; gap:4px; min-width:0; color:var(--muted); font-size:12px }
+.topic-grid select,.topic-grid input { width:100%; min-width:0; font:inherit; font-size:13px; padding:7px; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:7px }
+.topic-grid label:has(input) { grid-column:1/-1 }
+.topic-preview { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted); user-select:text; line-height:1.55; padding-bottom:10px }
+.topic-warn { color:var(--warn) }

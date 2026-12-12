@@ -36,6 +36,7 @@ from . import genimg
 
 LOCK = threading.RLock()
 JOBS = {}            # id -> job (dict)
+_EDIT_LAYER = None   # Последний слой с маской, только в памяти до следующей правки
 PIDS = {}            # prompt_id ComfyUI -> id задачи
 ACTIVE = None        # текущая задача (одна за раз)
 STARTING = False     # ComfyUI поднимается фоновым потоком
@@ -747,7 +748,8 @@ def active_job():
 
 def _start_job(j, fn, *args):
     global ACTIVE
-    ensure_listener()
+    if not (fn is run_edit and args and (args[0].get("localHeal") or args[0].get("refine"))):
+        ensure_listener()
     with LOCK:
         if ACTIVE is not None and ACTIVE.get("state") in ("queued", "running"):
             raise GenError("Уже идёт генерация — дождись её или нажми «Стоп».")
@@ -989,7 +991,7 @@ def graph_ideogram_t2i(prompt, w, h, seed, magic, prefix):
     return g, labels, ["13"], [12]
 
 
-def graph_ideogram_edit(prompt, images, magic, seed, prefix, keep=15.0):
+def graph_ideogram_edit(prompt, images, magic, seed, prefix, keep=15.0, masked=False):
     """images: [правимое фото, референсы…] — имена файлов в ComfyUI/input."""
     g = {}
     _ideo_loaders(g)
@@ -1009,9 +1011,12 @@ def graph_ideogram_edit(prompt, images, magic, seed, prefix, keep=15.0):
             g["7"]["inputs"]["images.image%d" % (i + 1)] = [lid, 0]
     g["59"] = {"class_type": "ReferenceMultiLatent", "inputs": ref}
     _ideo_sampler(g, ["59", 0], ["59", 2], ["60", 0], ["60", 1], seed)
-    g["61"] = {"class_type": "Ideogram46Snapback", "inputs": {
-        "image": ["14", 0], "reference": ["55", 0], "change_threshold": float(keep), "blur": 8.0, "feather": 60.0, "shade_match": True}}
-    g["18"] = {"class_type": "SaveImage", "inputs": {"images": ["61", 0], "filename_prefix": prefix}}
+    # С явной маской композиция делается один раз, в разрешении оригинала.
+    if not masked:
+        g["61"] = {"class_type": "Ideogram46Snapback", "inputs": {
+            "image": ["14", 0], "reference": ["55", 0], "change_threshold": float(keep),
+            "blur": 3.0, "feather": 6.0, "shade_match": True}}
+    g["18"] = {"class_type": "SaveImage", "inputs": {"images": ["14" if masked else "61", 0], "filename_prefix": prefix}}
     labels = dict(IDEO_LOAD_LABELS)
     labels.update({"55": "Читаю фото", "56": "Готовлю фото",
                    "7": "Нейросеть продумывает описание — медленно (2–10 мин), зато точнее",
@@ -1208,7 +1213,7 @@ def _stage(j, path, idx, max_mp, round_to=32):
     return fn
 
 
-def _decode_mask(data):
+def _decode_mask(data, *, patch=False):
     if not data:
         return None
     try:
@@ -1217,10 +1222,20 @@ def _decode_mask(data):
         if len(raw) > 30 * 2 ** 20:
             raise ValueError("слишком большая маска")
         im = Image.open(io.BytesIO(raw))
-        im.load()
         if im.width * im.height > 40_000_000:
             raise ValueError("слишком большой размер маски")
-        return im.convert("RGB").getchannel("R")
+        im.load()
+        if patch:
+            if im.mode != "RGBA" or im.format != "PNG":
+                raise ValueError("Нужен прозрачный слой PNG")
+            return im
+        m = im.convert("RGB").getchannel("R")
+        if "A" in im.getbands():
+            from PIL import ImageChops
+            m = ImageChops.multiply(m, im.getchannel("A"))
+        if not m.getbbox():
+            raise ValueError("пустая маска")
+        return m
     except Exception:
         raise GenError("Не удалось прочитать маску. Очисти её и нарисуй заново.")
 
@@ -1233,6 +1248,22 @@ def _stage_mask(j, mask, image_name):
     fn = "klod_%s_mask.png" % j["id"]
     mask.resize(size, Image.LANCZOS).save(os.path.join(_comfy_input(), fn), "PNG")
     return fn
+
+
+def _edit_instruction(prompt, mask, reference):
+    """Дать модели ориентир. Точную границу задаёт компоновка на оригинале."""
+    parts = [prompt]
+    if mask is not None:
+        left, top, right, bottom = mask.getbbox()
+        x = (left + right) / (2 * mask.width)
+        y = (top + bottom) / (2 * mask.height)
+        where = ("left" if x < .33 else "right" if x > .67 else "center")
+        level = ("upper" if y < .33 else "lower" if y > .67 else "middle")
+        parts.append("Edit only the subject detail in the %s %s of the first image. "
+                     "Keep exact alignment, scale, framing and pose." % (level, where))
+    if reference:
+        parts.append("Use the second image as an appearance reference for the requested change only.")
+    return " ".join(parts)
 
 
 # ====================================================================== прогоны
@@ -1265,6 +1296,10 @@ def run_t2i(j, s):
     j["spec"] = {"kind": "t2i", "engine": eng["id"], "prompt": prompt, "negative": negative, "ratio": s.get("ratio"),
                  "mp": mp, "count": count, "seed": seed, "steps": steps, "cfg": cfgv, "magic": magic, "w": w, "h": h,
                  "adult": bool(s.get("adult"))}
+    if isinstance(s.get("topic"), dict):
+        j["spec"]["topic"] = s["topic"]
+    if "solution" in s:
+        j["spec"].update(solution=s["solution"], description=s["description"], solution_title=s["solution_title"])
     ensure_comfy(j)
     free_llm(j, full=eng["family"] in ("ideogram", "qwen", "flux"))
     _unload_other_family(eng["family"])
@@ -1297,7 +1332,15 @@ def run_t2i(j, s):
     _set_text(j, "Готово")
 
 
+def _edit_layer(key):
+    with LOCK:
+        if not _EDIT_LAYER or _EDIT_LAYER[0] != key:
+            raise GenError("Слой уже недоступен. Выполни новую ИИ-правку.")
+        return _EDIT_LAYER
+
+
 def run_edit(j, s):
+    global _EDIT_LAYER
     photos = [_safe_photo(p) for p in (s.get("photos") or []) if p]
     if not photos:
         raise GenError("Добавь фото, которое нужно поправить.")
@@ -1308,15 +1351,37 @@ def run_edit(j, s):
     mask = _decode_mask(s.get("mask"))
     saved_spec = dict(s, seed=seed)
     saved_spec.pop("mask", None)
+    saved_spec.pop("patch", None)
     saved_spec["mask_used"] = mask is not None
     j["spec"] = saved_spec
     j["before"] = {"path": photos[0], "url": _file_url(photos[0])}
+    if s.get("refine"):
+        key, src, data, settings = _edit_layer(s["refine"])
+        if mask is None or src != photos[0]:
+            raise GenError("Для уточнения нужна маска на том же исходном фото.")
+        j["spec"] = dict(settings, layer_id=key, refined=True)
+        with Image.open(io.BytesIO(data)) as layer:
+            result = genimg.restore_edit(src, layer, mask=mask)
+        dst = os.path.join(_out_dir(), "%s_1.png" % j["id"])
+        result.save(dst, "PNG")
+        j["files"].append({"path": dst, "url": _file_url(dst), "name": os.path.basename(dst), "type": "images"})
+        j["state"] = "done"
+        _set_text(j, "Границы обновлены")
+        return
     if s.get("localHeal"):
-        if mask is None:
+        if mask is None and not s.get("patch"):
             raise GenError("Сначала закрась дефект волшебной кистью.")
         j["text"] = "Восстанавливаю текстуру по соседним участкам…"
         try:
-            healed = genimg.heal_region(photos[0], mask)
+            if s.get("patch"):
+                patch = _decode_mask(s["patch"], patch=True)
+                healed = genimg.load(photos[0])
+                if patch.size != healed.size:
+                    raise GenError("Размер слоя не совпадает с фото. Открой исходник заново.")
+                healed.paste(patch, (0, 0), patch.getchannel("A"))
+                saved_spec["local_patch"] = True
+            else:
+                healed = genimg.heal_region(photos[0], mask)
         except ValueError as e:
             raise GenError(str(e))
         dst = os.path.join(_out_dir(), "%s_1.png" % j["id"])
@@ -1338,9 +1403,12 @@ def run_edit(j, s):
     j["text"] = "Готовлю фото и маску…" if mask is not None else "Готовлю фото…"
     if ideogram:
         names = [_stage(j, photos[0], 1, 1.3)] + [_stage(j, p, i + 2, 1.0) for i, p in enumerate(photos[1:4])]
+        prompt = _edit_instruction(prompt, mask, len(names) > 1)
+        saved_spec["effective_prompt"] = prompt
         magic = bool(s.get("magic", False)) and bool(eng.get("magic"))
         keep = max(3.0, min(40.0, float(s.get("keep") or 15.0)))
-        g, labels, sn, ss = graph_ideogram_edit(prompt, names, magic, seed, "klod_gen/%s_1" % j["id"], keep)
+        g, labels, sn, ss = graph_ideogram_edit(prompt, names, magic, seed, "klod_gen/%s_1" % j["id"], keep,
+                                                masked=mask is not None)
         load_nodes = IDEO_LOAD_NODES
     else:
         name = _stage(j, photos[0], 1, 1.1)
@@ -1359,7 +1427,13 @@ def run_edit(j, s):
     for item in got:
         if not item.get("path", "").lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
             continue
-        finished = genimg.restore_edit(photos[0], item["path"], mask=mask, keep=float(s.get("keep") or 15))
+        if mask is not None:
+            with open(item["path"], "rb") as layer:
+                data = layer.read()
+            saved_spec["layer_id"] = j["id"]
+            with LOCK:
+                _EDIT_LAYER = (j["id"], photos[0], data, dict(saved_spec))
+        finished = genimg.restore_edit(photos[0], item["path"], mask=mask)
         finished.save(item["path"], "PNG")
     j["state"] = "done"
     _set_text(j, "Готово")
@@ -1484,11 +1558,16 @@ def validate(spec):
     if kind in ("edit", "color", "video") and not photos:
         raise GenError({"edit": "Добавь фото, которое нужно поправить.", "color": "Добавь фото.",
                         "video": "Нужен стартовый кадр — картинка, которую оживим."}[kind])
+    if kind == "edit" and not spec.get("localHeal") and not spec.get("mask") and (
+            spec.get("maskRequired") or spec.get("mask_used") or prompt.lower().startswith("поменяй одежду на")):
+        raise GenError("Сначала выдели область правки. Лицо, волосы и руки оставь за пределами выделения.")
     if kind == "collage" and not photos:
         raise GenError("Добавь хотя бы одно фото.")
     for p in photos:
         _safe_photo(p)
-    if kind in ("t2i", "edit") and not (kind == "edit" and spec.get("localHeal")):
+    if kind == "edit" and spec.get("refine"):
+        _edit_layer(spec["refine"])
+    elif kind in ("t2i", "edit") and not (kind == "edit" and spec.get("localHeal")):
         eng = engine_by_id(spec.get("engine") or "ideogram")
         cap = "t2i" if kind == "t2i" else "edit"
         if cap not in eng.get("caps", []):
@@ -1506,12 +1585,17 @@ def validate(spec):
 
 def run(spec):
     """Создать задачу по описанию из интерфейса и запустить в фоне. Возвращает id."""
+    if isinstance(spec, dict) and "solution" in spec:
+        from . import gensolutions
+        spec = gensolutions.prepare(spec)
     validate(spec or {})
     kind = spec.get("kind")
     runners = {"t2i": run_t2i, "edit": run_edit, "collage": run_collage, "color": run_color, "video": run_video}
     if kind not in runners:
         raise GenError("Неизвестный тип задачи: %s" % kind)
     title = (spec.get("prompt") or "").strip() or (spec.get("collage") or {}).get("title") or ""
+    if "solution" in spec:
+        title = spec["solution_title"]
     j = new_job(kind, title)
     _start_job(j, runners[kind], spec)
     return j["id"]
@@ -1544,7 +1628,10 @@ def gallery(limit=80):
                         m = json.load(f)
                 except Exception:
                     continue
-                files = [p for p in m.get("files") or [] if os.path.isfile(p)]
+                # В корне также лежит prompt_templates.json со списком шаблонов.
+                if not isinstance(m, dict) or not isinstance(m.get("files"), list):
+                    continue
+                files = [p for p in m["files"] if isinstance(p, str) and os.path.isfile(p)]
                 if not files:
                     continue
                 p = files[0]
@@ -1604,7 +1691,7 @@ def _import_orphans():
         classes = [n.get("class_type") for n in graph.values() if isinstance(n, dict)]
         if "SaveVideo" in classes:
             kind = "video"
-        elif "Ideogram46Snapback" in classes or "VAEEncode" in classes:
+        elif "Ideogram46Snapback" in classes or "ReferenceMultiLatent" in classes or "VAEEncode" in classes:
             kind = "edit"
         else:
             kind = "t2i"
@@ -1704,6 +1791,11 @@ def handle_get(h, path, parsed):
         return h._json(status())
     if sub == "log":
         return h._json(comfy_log())
+    if sub == "edit-layer":
+        try:
+            return h._send(200, _edit_layer(q.get("id", [""])[0])[2], "image/png")
+        except GenError:
+            return h._send(404, b"")
     if sub == "schema":
         return h._json(schema())
     if sub == "gallery":
@@ -1755,6 +1847,16 @@ def handle_post(h):
     except Exception:
         spec = {}
     try:
+        if sub == "color-preview":
+            src = _safe_photo(spec.get("path"))
+            with Image.open(src) as photo:
+                photo.draft("RGB", (1100, 1100))
+                photo.thumbnail((1100, 1100))
+                from PIL import ImageOps
+                preview = genimg.color_apply(ImageOps.exif_transpose(photo), spec.get("color"))
+            buf = io.BytesIO()
+            preview.save(buf, "JPEG", quality=92)
+            return h._send(200, buf.getvalue(), "image/jpeg")
         if sub == "start":
             return h._json(dict(start_comfy(), ok=True))
         if sub == "restart":

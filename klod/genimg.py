@@ -254,41 +254,22 @@ def transform_apply(im, spec):
 
 
 def restore_edit(original, generated, mask=None, keep=15):
-    """Вернуть исходное разрешение и бережно смешать правку без ореолов и смены всего кадра."""
+    """Маска смешивается только внутри выделения. Без маски граф уже выдал готовый кадр."""
     orig = load(original) if isinstance(original, (str, os.PathLike)) else original.convert("RGB")
     gen = load(generated) if isinstance(generated, (str, os.PathLike)) else generated.convert("RGB")
     big = gen.resize(orig.size, Image.LANCZOS) if gen.size != orig.size else gen
-    if mask is not None:
-        m = mask.convert("L").resize(orig.size, Image.LANCZOS)
-        m = m.filter(ImageFilter.MedianFilter(3))
-        m = m.filter(ImageFilter.GaussianBlur(max(1.5, min(10.0, orig.size[0] / 450.0))))
-        big = _match_edge_color(orig, big, m)
-    else:
-        small = orig.resize(gen.size, Image.LANCZOS) if orig.size != gen.size else orig
-        import numpy as np
-        delta = np.abs(np.asarray(gen, dtype=np.int16) - np.asarray(small, dtype=np.int16)).max(axis=2)
-        threshold = max(8, min(35, int(keep or 15)))
-        m = Image.fromarray(np.clip((delta - threshold) * 12, 0, 255).astype("uint8"), "L")
-        m = m.filter(ImageFilter.MedianFilter(5))
-        m = m.filter(ImageFilter.GaussianBlur(max(1.5, gen.size[0] / 500.0))).resize(orig.size, Image.BILINEAR)
-    return Image.composite(big, orig, m)
-
-
-def _match_edge_color(orig, gen, mask):
-    """Нейтрализовать цветовой шов по внешнему кольцу маски, не трогая текстуру объекта."""
-    try:
-        import numpy as np
-        core = mask.point(lambda v: 255 if v > 180 else 0)
-        ring = ImageChops.subtract(core.filter(ImageFilter.MaxFilter(31)), core)
-        select = (np.asarray(ring, dtype=np.uint8) > 80) & (np.asarray(mask, dtype=np.uint8) < 40)
-        if int(select.sum()) < 80:
-            return gen
-        a = np.asarray(orig, dtype=np.float32)
-        b = np.asarray(gen, dtype=np.float32)
-        shift = np.clip(a[select].mean(axis=0) - b[select].mean(axis=0), -18, 18)
-        return Image.fromarray(np.clip(b + shift.reshape(1, 1, 3), 0, 255).astype("uint8"), "RGB")
-    except Exception:
-        return gen
+    if mask is None:
+        return big
+    m = mask.convert("L").resize(orig.size, Image.Resampling.NEAREST)
+    box = m.getbbox()
+    if box:
+        # Плавный переход внутрь, без подмешивания фона за границей кисти.
+        core = m.crop(box)
+        radius = max(1, min(5, min(orig.size) / 800))
+        blurred = m.filter(ImageFilter.GaussianBlur(radius)).crop(box)
+        feather = blurred.point(lambda v: max(0, min(255, (v - 110) * 2)))
+        orig.paste(big.crop(box), box, ImageChops.darker(core, feather))
+    return orig
 
 
 def heal_region(original, mask):

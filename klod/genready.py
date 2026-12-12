@@ -102,12 +102,26 @@ def preview(item_id):
             % (bg, shapes, title)).encode("utf-8")
 
 
+def handle_post(h, path, body):
+    from . import gensolutions
+    if path == "/api/gen/x/ready/export":
+        return h._json(gensolutions.package(body))
+    if path == "/api/gen/x/ready/import":
+        gensolutions.check(isinstance(body, dict))
+        clean = gensolutions.package(body.get("parameters"))
+        gensolutions.check(clean == body)
+        return h._json(clean)
+
+
 def handle_get(h, path, parsed):
     import urllib.parse
     sub = path[len("/api/gen/x/"):]
     if not sub.startswith("ready/"):
         return None
     act = sub[len("ready/"):]
+    if act == "solutions":
+        from . import gensolutions
+        return h._json(gensolutions.catalog())
     q = urllib.parse.parse_qs(parsed.query)
     one = lambda key, default="": (q.get(key) or [default])[0]
     if act == "list":

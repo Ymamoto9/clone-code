@@ -8,22 +8,32 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/gen.css">
 <link rel="stylesheet" href="/gen_ext.css">
+<link rel="stylesheet" href="/gen_shoot.css">
+<link rel="stylesheet" href="/workspace.css">
+<link rel="stylesheet" href="/gen_editor.css">
+<link rel="stylesheet" href="/gen_topics.css">
+<link rel="icon" href="/vendor/clone.png">
 </head>
 <body>
 <div id="app">
+  <aside id="studio-nav" aria-label="Инструменты студии">
+    <div class="brand"><img src="/vendor/clone.png" alt=""><div class="brand-name">Clone Code</div></div>
+    <nav id="gen-tabs" aria-label="Разделы студии"></nav>
+    <button id="gen-open-dir" class="ghost-btn" title="Открыть папку с готовыми файлами">Папка работ ↗</button>
+  </aside>
   <aside id="sidebar">
     <div class="brand">
-      <div class="logo">✳</div>
+      <img src="/vendor/clone.png" alt="">
       <div class="brand-name">Clone Code</div>
     </div>
     <button id="btn-new" class="side-action">＋ Новый диалог <kbd>Ctrl+N</kbd></button>
     <div class="side-search">
-      <input id="session-search" placeholder="Поиск по всем диалогам…" spellcheck="false">
+      <input id="session-search" type="search" aria-label="Поиск по диалогам" placeholder="Поиск по диалогам" spellcheck="false">
     </div>
     <div id="sessions"></div>
     <div class="sidebar-section" id="todos-head">Задачи</div>
     <div id="todos" class="hidden"></div>
-    <div class="sidebar-section sect-row arch-row"><button id="btn-archive" class="sect-btn" title="Показать архив (по всем проектам)">🗄 архив</button></div>
+    <div class="sidebar-section sect-row arch-row"><button id="btn-archive" class="sect-btn" title="Показать архив (по всем проектам)">Архив диалогов</button></div>
     <div class="sidebar-footer">
       <div class="foot-row"><span id="model-pill" class="pill" title="Локальная модель">…</span></div>
       <div class="foot-row"><span id="status-dot" class="ready">● готов</span><button id="btn-version" class="version-btn" title="Проверить обновление Clone Code">v…</button></div>
@@ -32,23 +42,26 @@
   <main id="main">
     <header id="chat-header">
       <div class="crumbs">
-        <span class="crumb-app">Clone Code</span>
-        <span class="crumb-sep">/</span>
-        <span id="crumb-session" class="crumb-session">новый диалог</span>
+        <button id="nav-toggle" class="ghost-btn" aria-expanded="true" title="Боковая панель (Ctrl+B)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        </button>
+        <span id="crumb-session" class="crumb-session">Новый диалог</span>
+        <span id="studio-title"></span>
       </div>
       <div id="mode-switch" title="Режим работы: агент решает задачи, генерация рисует картинки и видео">
-        <button data-mode="agent" class="on" title="Агент: думает, поднимает языковые модели, решает задачи (как раньше)">🤖 Агент</button>
-        <button data-mode="gen" title="Генерация: картинки, правка фото, коллаж и видео через ComfyUI — без больших моделей">🎨 Генерация</button>
+        <button data-mode="agent" class="on" title="Диалоги, файлы и задачи проекта">Агент</button>
+        <button data-mode="gen" title="Генерация изображений и видео, обработка фото">Студия</button>
       </div>
       <div class="header-actions">
-        <button id="btn-compact" class="ghost-btn" title="Сжать контекст диалога в сводку">⤺ сжать контекст</button>
+        <button id="btn-compact" class="ghost-btn" title="Сжать контекст диалога в сводку">Сжать контекст</button>
       </div>
+      <button id="preview-toggle" class="ghost-btn" aria-pressed="false">Развернуть холст</button>
     </header>
     <div id="chat"></div>
     <div id="composer-wrap">
       <div id="ask-box" class="hidden"></div>
       <div id="composer">
-        <textarea id="input" rows="2" placeholder="Опиши задачу…  (/help — команды, Shift+Enter — новая строка)" spellcheck="false"></textarea>
+        <textarea id="input" rows="2" aria-label="Задача для агента" placeholder="Опиши задачу…  /help — список команд" spellcheck="false"></textarea>
         <div class="composer-toolbar">
           <button id="btn-attach" class="round ghost" title="Прикрепить файл">＋</button>
           <input type="file" id="file-input" class="hidden">
@@ -79,24 +92,38 @@
           </span>
           <button id="btn-mic" class="round ghost mic" title="Голосовой ввод (русский) — клик: начать/остановить запись">🎤</button>
           <button id="btn-stop" class="round stop hidden" title="Остановить (Esc)">■</button>
-          <button id="btn-send" class="round send" title="Отправить">➤</button>
+          <button id="btn-send" class="round send" title="Отправить (Enter)" aria-label="Отправить">↑</button>
         </div>
       </div>
-      <div class="composer-hint">Локальная модель, без цензуры. Первая задача после запуска может занять несколько минут (прогрузка модели).</div>
+      <div class="composer-hint task-timing">
+        <label for="task-limit">Время на задачу</label>
+        <select id="task-limit">
+          <option value="0">Без таймера</option>
+          <option value="30">30 минут</option>
+          <option value="60">1 час</option>
+          <option value="120">2 часа</option>
+          <option value="240">4 часа</option>
+          <option value="480">8 часов</option>
+          <option value="720">12 часов</option>
+          <option value="1440">24 часа</option>
+        </select>
+        <span id="task-limit-note" aria-live="polite">С таймером агент отложит вопросы и перепроверит работу.</span>
+      </div>
     </div>
     <div id="gen-view">
       <div class="gen-top">
-        <div id="gen-tabs"></div>
+        <strong id="studio-section">Параметры</strong>
+        <button id="studio-learn" class="btn-tutor" aria-expanded="false" aria-controls="gen-tutor">Обучение</button>
         <div id="gen-adult-global"></div>
         <div id="gen-comfy-wrap"><button id="gen-version" class="version-btn" title="Проверить обновление Clone Code">v…</button><span id="gen-comfy" class="pill">… ComfyUI</span></div>
       </div>
+      <aside id="gen-tutor" aria-label="Обучение" class="hidden"></aside>
       <div class="gen-body" id="gen-body">
-        <aside id="gen-tutor" class="hidden"></aside>
         <section id="gen-form"></section>
         <section id="gen-result"></section>
       </div>
       <div class="gen-gallery">
-        <div class="gg-head"><span>🖼 Мои работы</span><span class="spacer"></span><button id="gen-toggle-gallery" class="sect-btn" title="Спрятать мои работы">▾ Скрыть</button><button id="gen-open-dir" class="sect-btn" title="Открыть папку с готовыми файлами">📁 открыть папку</button></div>
+        <div class="gg-head"><span>Мои работы</span><span class="spacer"></span><button id="gen-toggle-gallery" class="sect-btn" title="Спрятать мои работы">▾ Скрыть</button></div>
         <div id="gen-gallery-list"></div>
       </div>
     </div>
@@ -151,7 +178,10 @@
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/highlight.min.js"></script>
 <script src="/app.js"></script>
+<script src="/gen_topics.js"></script>
 <script src="/gen.js"></script>
+<script src="/gen_editor.js"></script>
 <script src="/gen_ext.js"></script>
+<script src="/gen_shoot.js"></script>
 </body>
 </html>
