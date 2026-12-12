@@ -32,6 +32,12 @@ jobs:
           node --check web/gen.js
           node --check web/gen_ext.js
 
+      - name: Проекты, история и агент (без моделей)
+        run: |
+          .venv/Scripts/python.exe -m unittest tests.test_reliability -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .venv/Scripts/python.exe tests/test_steer_queue_autonomy.py
+
       - name: Студия — Civitai (без сети)
         run: .venv/Scripts/python.exe -m unittest tests.test_civitai -v
 

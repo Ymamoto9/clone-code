@@ -5,15 +5,15 @@
 Данные проекта: <workdir>/projects/<имя>/  — memory.md, KLOD.md, skills/,
 sessions/, downloads/, cron/.  Проект "main" — LEGACY: его data = сам workdir (папка данных), чтобы старые память/скиллы/сессии продолжали работать.
 """
-import json, os, re, time
-from .config import cfg, set_cfg
+import os, re, time
+from .config import cfg, set_cfg, update_cfg
 
 def _home():
     return cfg("workdir")
 
 def _registry():
     """Словарь проектов из config.json, с миграцией старого формата."""
-    projs = cfg("projects")
+    projs = dict(cfg("projects") or {})
     if not projs:
         projs = {"main": {"path": _home()}}
         set_cfg("projects", projs)
@@ -51,8 +51,10 @@ def project_path(name=None):
 def create(name, path=None):
     name = _safe(name)
     reg = _registry()
-    if name in reg:
+    if name.casefold() in {key.casefold() for key in reg}:
         return None, "Проект «%s» уже существует." % name
+    if os.path.lexists(data_dir(name)):
+        return None, "Папка данных уже существует. Выбери другое имя проекта: " + data_dir(name)
     path = os.path.abspath(path) if path else os.path.join(_home(), "projects", name, "code")
     os.makedirs(path, exist_ok=True)
     d = data_dir(name)
@@ -97,15 +99,10 @@ def delete(name):
         return "Сначала переключись на другой проект (/project main)."
     reg.pop(name)
     set_cfg("projects", reg)
-    d = data_dir(name)
-    if os.path.isdir(d):
-        import shutil
-        shutil.rmtree(d, ignore_errors=True)
-    return "Проект «%s» удалён (папка кода не тронута)." % name
+    return "Проект «%s» удалён из списка. Код и данные сохранены. Папка данных: %s" % (name, data_dir(name))
 
 def rename(name, new_name):
     """Переименовать проект: ключ в реестре + перенос папки данных."""
-    import shutil
     name = _safe(name)
     new = _safe(new_name)
     reg = _registry()
@@ -115,21 +112,38 @@ def rename(name, new_name):
         return None, "Нет проекта «%s»." % name
     if new == name:
         return None, "Это уже его имя."
-    if new in reg:
+    if new.casefold() in {key.casefold() for key in reg}:
         return None, "Проект «%s» уже существует." % new
     old_d = data_dir(name)
-    reg[new] = reg.pop(name)
-    was_active = active() == name
-    if was_active:
-        set_cfg("active_project", new)
-    set_cfg("projects", reg)
     new_d = data_dir(new)
+    if os.path.lexists(new_d):
+        return None, "Папка данных уже существует: " + new_d
+    info = reg.pop(name).copy()
+    changes = {"projects": reg}
+    if active() == name:
+        changes["active_project"] = new
+    moved = False
     try:
-        if os.path.isdir(old_d) and old_d != new_d:
-            os.makedirs(os.path.dirname(new_d), exist_ok=True)
-            shutil.move(old_d, new_d)
-    except OSError as e:
-        return new, "Переименовал в конфиге, но папку данных перенести не удалось: %s" % e
+        if os.path.isdir(old_d):
+            os.rename(old_d, new_d)
+            moved = True
+            path = info.get("path")
+            if path:
+                try:
+                    rel = os.path.relpath(path, old_d)
+                except ValueError:  # код находится на другом диске
+                    rel = None
+                if rel is not None and rel != ".." and not rel.startswith(".." + os.sep):
+                    info["path"] = os.path.normpath(os.path.join(new_d, rel))
+        reg[new] = info
+        update_cfg(changes)
+    except (OSError, ValueError) as e:
+        if moved:
+            try:
+                os.rename(new_d, old_d)
+            except OSError:
+                return None, "Ошибка сохранения. Проверь папку данных: " + new_d
+        return None, "Не удалось переименовать проект: %s" % e
     return new, "Проект «%s» переименован в «%s»." % (name, new)
 
 def ensure_dirs():

@@ -831,19 +831,17 @@ def _find(pattern, path=None):
     return "\n".join(res[:200]) + tail
 
 TODOS = []  # [{"task": str, "status": "pending"|"in_progress"|"done"}]
-_TODO_IMMUNE = threading.local()   # поток субагента/крона не трогает план основного агента
 
-def _todo(todos):
-    global TODOS
-    if getattr(_TODO_IMMUNE, "on", False):
-        return "План субагента скрыт (чтобы не затирать план основного агента)."
-    TODOS = [{"task": str(t.get("task", ""))[:200],
+def _todo(todos, plan=None):
+    if plan is None:
+        plan = TODOS  # прямые вызовы инструмента вне Agent
+    plan[:] = [{"task": str(t.get("task", ""))[:200],
               "status": t.get("status") if t.get("status") in ("pending", "in_progress", "done") else "pending"}
              for t in todos]
-    if not TODOS:
+    if not plan:
         return "Список задач очищен."
     icon = {"pending": "○", "in_progress": "◐", "done": "●"}
-    return "План задач обновлён:\n" + "\n".join("%s %s" % (icon[t["status"]], t["task"]) for t in TODOS)
+    return "План задач обновлён:\n" + "\n".join("%s %s" % (icon[t["status"]], t["task"]) for t in plan)
 
 # ---------- интернет ----------
 
@@ -975,18 +973,15 @@ def _delegate(task, context=None, model="brain", run_in_background=False, should
     prompt = task if not context else task + "\n\nКонтекст:\n" + context
 
     def run_one():
-        prev = getattr(_TODO_IMMUNE, "on", False)
-        _TODO_IMMUNE.on = True
         try:
             sub = Agent(ask_fn=lambda q, o: "Без вопросов — выбери сам разумный вариант и продолжай.",
                         model=model)
+            sub.persist_task_state = False
             sub._parent_stop = should_stop    # Стоп родителя останавливает и субагента
             final = sub.run_stream(prompt, lambda ev: None)
             return "Ответ субагента:\n" + final
         except Exception as e:
             return "Субагент упал: %s" % e
-        finally:
-            _TODO_IMMUNE.on = prev
 
     if not run_in_background:
         return run_one()
@@ -1059,7 +1054,7 @@ def _feature_gate(name):
     return ""
 
 
-def execute(name, args, ask_fn, emit=None, should_stop=None):
+def execute(name, args, ask_fn, emit=None, should_stop=None, plan=None):
     """ask_fn(question, options) -> str — даётся фронтом (CLI, веб или Telegram).
     emit(event) — куда слать событие notify (тот же поток событий, что у tool/status).
     should_stop() -> True — пользователь нажал Стоп: длинные инструменты (команды, генерации,
@@ -1112,7 +1107,7 @@ def execute(name, args, ask_fn, emit=None, should_stop=None):
         if name == "find_files":
             return _find(args["pattern"], args.get("path"))
         if name == "todo":
-            return _todo(args.get("todos") or [])
+            return _todo(args.get("todos") or [], plan)
         if name == "web_search":
             return _web_search(args["query"], args.get("limit"))
         if name == "web_fetch":

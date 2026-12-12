@@ -138,6 +138,7 @@ class Agent:
         self.ask_fn = ask_fn          # ask_fn(question, options) -> str
         self.log = log or (lambda s: None)
         self.model = model            # "auto" — роутинг; "fast" — всегда лёгкая модель
+        self.project = projects.active()
         self.system = build_system()
         self.messages = [{"role": "system", "content": self.system}]
         self.stop_flag = False
@@ -153,14 +154,23 @@ class Agent:
         self._steer_queue = []      # дополнения «вмешаться сейчас» (к активной задаче)
         self._queued_msgs = []      # задачи «после завершения» (очередь)
         self._steer_flag = False    # текущий ход модели прерван ради дополнения
+        self.todos = []
+        self.persist_task_state = True
+        self._timed = False
+        self._expired = False
+        self._deferred = []
+        self._task_state = ""
         self._task_goal = ""        # цель текущей задачи (для файла состояния)
         self._task_notes = []       # дополнения пользователя в этой задаче
 
     def reset(self):
+        self.project = projects.active()
+        self.system = build_system()
         self.messages = [{"role": "system", "content": self.system}]
         self.session_id = None
         self.last_usage = None
-        tools.TODOS.clear()
+        self.todos.clear()
+        self._task_state = ""
         self._steer_queue.clear()
         self._queued_msgs.clear()
         self._steer_flag = False
@@ -193,10 +203,11 @@ class Agent:
         # Стоп = «остановить всё»: невыполненные вмешательства и очередь тоже не актуальны
         self._steer_flag = False
         self._steer_queue.clear()
-        self._queued_msgs.clear()
+        if not self._expired:  # лимит относится только к текущей задаче
+            self._queued_msgs.clear()
 
     def _stop_requested(self):
-        if self.stop_flag:
+        if self.stop_flag or self._expired:
             return True
         f = self._parent_stop
         try:
@@ -290,9 +301,8 @@ class Agent:
 
     def resume(self, messages):
         """Загрузить сохранённый диалог (аналог /resume Claude Code)."""
-        self.messages = [{"role": "system", "content": self.system}] + list(messages)
-        self.session_id = None
-        self.last_usage = None   # до первого хода неизвестно
+        self.reset()
+        self.messages.extend(messages)
 
     def _stream(self, payload, on_event, port=None):
         """SSE-стрим chat/completions с накоплением tool_calls. Возвращает message.
@@ -560,7 +570,7 @@ class Agent:
     def _autocompact(self, on_event):
         """Авто-сжатие истории, когда контекст почти полон (аналог auto-compact)."""
         threshold = cfg("autocompact", 0.85)
-        if self._ctx_pressure() < threshold:
+        if self._ctx_pressure() < threshold or len(self.messages) < 3:
             return False
         on_event({"type": "status", "s": "контекст почти полон — сжимаю историю…"})
         self.compact()
@@ -643,35 +653,30 @@ class Agent:
     # ---------- файл состояния задачи (переживает сжатие контекста) ----------
 
     def _state_path(self):
-        return os.path.join(projects.data_dir(), "TASK_STATE.md")
-
-    def _read_task_state(self):
-        try:
-            with open(self._state_path(), encoding="utf-8") as f:
-                return f.read().strip()
-        except OSError:
-            return ""
+        return os.path.join(projects.data_dir(self.project), "TASK_STATE.md")
 
     def _write_task_state(self):
         """Цель + план + прогресс + дополнения — на диск при каждом обновлении плана.
-        После сжатия контекста агент читает это и продолжает без вопросов пользователю."""
+        Для сжатия берём собственный снимок: файл проекта может обновить другой чат."""
         try:
-            os.makedirs(projects.data_dir(), exist_ok=True)
+            os.makedirs(projects.data_dir(self.project), exist_ok=True)
             lines = ["# Состояние текущей задачи (ведётся автоматически)",
                      "", "## Цель", self._task_goal or "—", ""]
             if self._task_notes:
                 lines.append("## Дополнения пользователя по ходу")
                 lines += ["- " + n for n in self._task_notes[-12:]]
                 lines.append("")
-            if tools.TODOS:
+            if self.todos:
                 lines.append("## План и прогресс")
                 icon = {"done": "[x]", "in_progress": "[~]", "pending": "[ ]"}
                 lines += ["%s %s" % (icon.get(t.get("status"), "[ ]"), t.get("task", ""))
-                          for t in tools.TODOS]
+                          for t in self.todos]
                 lines.append("")
             lines.append("_обновлено: %s_" % time.strftime("%Y-%m-%d %H:%M:%S"))
-            with open(self._state_path(), "w", encoding="utf-8", newline="\n") as f:
-                f.write("\n".join(lines) + "\n")
+            self._task_state = "\n".join(lines)
+            if self.persist_task_state:
+                with open(self._state_path(), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(self._task_state + "\n")
         except OSError:
             pass
 
@@ -692,6 +697,13 @@ class Agent:
         always_ask — всё (кроме чтения) с одобрения; ask_needed — рутина сама, рискованное
         с вопросом; never — всё само, ask_user авто-отвечается (пользователь недоступен)."""
         mode = getattr(self, "autonomy", "never")
+        if self._timed:
+            if fn == "ask_user":
+                self._deferred.append(str(args.get("question", ""))[:300])
+                return "Пользователь отошёл. Вопрос сохранён. Продолжай независимые шаги."
+            if ((fn == "run_cmd" and args.get("background")) or fn == "delegate" or
+                    (fn == "cron" and args.get("action") != "list")):
+                return "В режиме с таймером не запускай фоновые задачи. Выполни доступные шаги сам."
         if fn == "ask_user":
             if mode == "never":
                 return ("(режим полной автономии: пользователь недоступен, ask_user не работает — "
@@ -709,6 +721,9 @@ class Agent:
         parts = ["%s=%s" % (k, str(v)[:70]) for k, v in (args or {}).items()
                  if k not in ("content", "new_string", "old_string")][:4]
         brief = ("%s %s" % (fn, ", ".join(parts))).strip()[:200]
+        if self._timed:
+            self._deferred.append("Нужно разрешение на " + brief)
+            return "Действие требует разрешения и отложено. Не повторяй его. Продолжай независимые шаги."
         on_event({"type": "status", "s": "жду разрешения на: " + brief})
         ans = self.ask_fn("Разрешить действие?\n[%s]\n%s" % (fn, brief or fn),
                           ["Разрешить", "Отклонить"])
@@ -721,12 +736,38 @@ class Agent:
         return ("Пользователь ОТКЛОНИЛ действие (%s). Не повторяй его — скорректируй план "
                 "или предложи другой способ." % fn)
 
+    def run_timed(self, user_text, on_event, minutes):
+        """Один запуск. Не меняет права агента и не продлевается при сжатии."""
+        if type(minutes) is not int or not 1 <= minutes <= 1440:
+            raise ValueError("Допустимо от 1 до 1440 минут")
+
+        def expire():
+            self._expired = True
+            self.stop()
+
+        timer = threading.Timer(minutes * 60, expire)
+        timer.daemon = True
+        self._timed = True
+        self._deferred = []
+        try:
+            timer.start()
+            on_event({"type": "deadline", "until": time.time() + minutes * 60})
+            return self.run_stream(user_text, on_event)
+        finally:
+            timer.cancel()
+            if timer.ident is not None:
+                timer.join()
+            self._timed = self._expired = False
+            self._deferred = []
+
     def run_stream(self, user_text, on_event):
         """Обрабатывает сообщение, докладывая события. Возвращает финальный текст.
 
         Стоп (кнопка в UI / Esc / /stop в TG) обрабатывается ОДНИМ местом — except StopRun:
         его бросает _stream (в т.ч. во время префилла), загрузка модели, инструменты
         (tools.Stopped -> StopRun) и проверка флага в начале каждого хода."""
+        if self.project != projects.active():
+            self.reset()
         self.stop_flag = False   # застарелый флаг от прошлой задачи не должен убивать эту
         self._steer_flag = False # и застарелый флаг вмешательства тоже
         self._task_goal = user_text
@@ -740,6 +781,8 @@ class Agent:
         self._loop_port = (cfg("custom_port", 8903) if custom_name
                            else cfg("fast_port") if fast_forced else cfg("brain_port"))
         final = ""
+        reviewed = False
+        outcome = "complete"
         model_label = ("custom:" + custom_name if custom_name
                        else "fast" if fast_forced else "brain")
         try:
@@ -749,7 +792,7 @@ class Agent:
             elif fast_forced:
                 self._load_model(lambda ac: srv.start_fast(abort_check=ac),
                                  cfg("fast_port"), _fast_label(), on_event)
-            elif self._fast_ok(user_text):
+            elif not self._timed and self._fast_ok(user_text):
                 msg = None
                 try:
                     self._load_model(lambda ac: srv.start_fast(abort_check=ac),
@@ -773,7 +816,8 @@ class Agent:
                 if msg is not None:
                     self.messages.append(msg)
                     final = msg["content"]
-                    return final          # finally: touch + save + done
+                    on_event({"type": "done", "outcome": "complete", "text": final, "todos": self.todos.copy(), "usage": self.last_usage})
+                    return final
                 on_event({"type": "status",
                           "s": "задача не для быстрой модели — включаю большую"})
                 self._load_model(lambda ac: srv.start_brain(abort_check=ac),
@@ -832,6 +876,13 @@ class Agent:
                         "temperature": 0.7,
                         "top_p": 0.8,
                     }
+                    if self._timed:
+                        instruction = ("Работа по таймеру. Пользователь отошёл. Составь план через todo. "
+                                       "Работай только над его задачей, не ожидай ввода. Проверяй результат "
+                                       "доступными средствами. Отложи вопросы и действия без разрешения. "
+                                       "В конце укажи сделанное, проверки и оставшиеся шаги.")
+                        payload["messages"] = [dict(self.messages[0], content=self.system + "\n" + instruction),
+                                               *self.messages[1:]]
                     if self._no_think:
                         # после «вечной мысли» ходим без режима мышления до конца задачи
                         payload["chat_template_kwargs"] = {"enable_thinking": False}
@@ -886,32 +937,46 @@ class Agent:
                                     "текстовый ответ, инструменты не вызывай."),
                     })
                 else:
-                    msg = {"role": "assistant",
-                           "content": "(модель три раза вернула пустой ответ — попробуй /new)"}
+                    stop_reason = "модель три раза вернула пустой ответ"
+                    break
                 if steered:
                     continue                      # ход переделывается с дополнением пользователя
+                if self._stop_requested():
+                    raise StopRun()
                 self.messages.append(msg)
                 tcs = msg.get("tool_calls")
                 if not tcs:
                     # Модель выдала финальный текст, но план (todo) не закончен —
                     # это ровно тот случай «сделал один пункт и написал Готово».
                     # Пинаем продолжать; лимит пинков — чтобы не зациклиться навсегда.
-                    open_todos = [t for t in tools.TODOS if t.get("status") != "done"]
+                    open_todos = [t for t in self.todos if t.get("status") != "done"]
                     if open_todos and self._todo_nudges < cfg("todo_nudge_max", 3):
                         self._todo_nudges += 1
-                        done_n = len(tools.TODOS) - len(open_todos)
+                        done_n = len(self.todos) - len(open_todos)
                         lst = "\n".join("- %s [%s]" % (t.get("task", "?"), t.get("status"))
                                         for t in open_todos[:8])
                         on_event({"type": "status",
-                                  "s": "план не завершён (%d из %d) — продолжаю сам" % (done_n, len(tools.TODOS))})
+                                  "s": "план не завершён (%d из %d) — продолжаю сам" % (done_n, len(self.todos))})
                         self.messages.append({"role": "user", "content":
                             ("Ты дал финальный ответ, но план НЕ завершён: выполнено %d из %d. "
                              "Незакрытые пункты:\n%s\n\nПродолжай работу: возьми следующий "
                              "незакрытый пункт (todo: in_progress) и выполняй его. Финальный "
                              "текст — только когда весь план done. Если пункт реально нельзя "
                              "выполнить — конкретно объясни, какой и почему, а не безликое «Готово»."
-                             ) % (done_n, len(tools.TODOS), lst)})
+                             ) % (done_n, len(self.todos), lst)})
                         final = ""
+                        continue
+                    if open_todos:
+                        self.messages.pop()
+                        stop_reason = "модель завершила ответ с открытыми пунктами плана"
+                        break
+                    if self._timed and not reviewed:
+                        reviewed = True
+                        on_event({"type": "status", "s": "проверяю результат по исходной задаче…"})
+                        self.messages.append({"role": "user", "content":
+                            "[Самопроверка] Сверь результат с исходным запросом. Проверь созданные файлы, "
+                            "выполни уместные тесты, исправь найденные ошибки и проверь снова. "
+                            "Не расширяй задачу. Если всё проверено, дай итог и перечисли ограничения."})
                         continue
                     final = msg.get("content") or "(пустой ответ)"
                     break
@@ -932,7 +997,7 @@ class Agent:
                         # should_stop: длинные инструменты (команды, генерации, субагент, ask_user)
                         # прерываются кнопкой Стоп и бросают tools.Stopped
                         try:
-                            result = tools.execute(fn, args, self.ask_fn, emit=on_event,
+                            result = tools.execute(fn, args, self.ask_fn, emit=on_event, plan=self.todos,
                                                    should_stop=self._stop_requested)
                         except tools.Stopped:
                             on_event({"type": "tool_result", "name": fn,
@@ -941,7 +1006,7 @@ class Agent:
                     on_event({"type": "tool_result", "name": fn,
                               "preview": str(result)[:300]})
                     results_sig.append(str(result))
-                    on_event({"type": "state", "todos": tools.TODOS})
+                    on_event({"type": "state", "todos": self.todos.copy()})
                     self._write_task_state()      # файл состояния — переживать сжатие контекста
                     res = str(result)
                     if len(res) > 20000:
@@ -966,11 +1031,16 @@ class Agent:
                     stalled = 0
                 last_sig = sig
             if stop_reason:
-                done_n = sum(1 for t in tools.TODOS if t.get("status") == "done")
-                total_n = len(tools.TODOS)
+                outcome = "incomplete"
+                done_n = sum(1 for t in self.todos if t.get("status") == "done")
+                total_n = len(self.todos)
                 final = ("⏸ Остановился: %s. Выполнено %d из %s пунктов плана. "
                          "Напиши «продолжай» — продолжу с этого места." %
                          (stop_reason, done_n, total_n if total_n else "?"))
+                if self.todos:
+                    pending = [t["task"] for t in self.todos if t["status"] != "done"]
+                    if pending:
+                        final += "\nОсталось:\n- " + "\n- ".join(pending)
                 self.messages.append({"role": "assistant", "content": final})
                 on_event({"type": "status", "s": final})
         except StopRun:
@@ -978,35 +1048,46 @@ class Agent:
             # run_stream сбрасывает его сам, а вот idle-таймер сервера не должен
             # считать «модель занята» после остановки.
             self.stop_flag = False
-            final = "(остановлено пользователем)"
-            self._close_open_tool_calls()
+            outcome = "timeout" if self._expired else "stopped"
+            final = "Время истекло. Работа остановлена." if self._expired else "(остановлено пользователем)"
+            if self._timed:
+                pending = [t["task"] for t in self.todos if t["status"] != "done"]
+                final += " Выполнено пунктов плана: %d из %d." % (len(self.todos) - len(pending), len(self.todos))
+                if pending:
+                    final += "\nОсталось:\n- " + "\n- ".join(pending)
+            self._close_open_tool_calls(final)
             self.messages.append({"role": "assistant", "content": final})
-            on_event({"type": "status", "s": "остановлено пользователем"})
+            on_event({"type": "status", "s": final})
         except Exception as e:
             # любая другая ошибка (модель упала, 500 и т.п.) — пользователь видит причину,
             # а не «агент замолчал»; сессию сохраняем
+            outcome = "error"
             final = "⚠️ ошибка: %s" % str(e)[:300]
             self._close_open_tool_calls(final)
             self.messages.append({"role": "assistant", "content": final})
             on_event({"type": "status", "s": final})
         finally:
+            if self._timed and self._deferred:
+                if outcome == "complete":
+                    outcome = "incomplete"
+                final += "\n\nТребует вашего решения:\n- " + "\n- ".join(dict.fromkeys(self._deferred))
+                self.messages[-1]["content"] = final
             srv.touch()   # таймер простоя считается от конца задачи, а не от её начала
-            self.session_id = hist.save(self.messages, self.session_id)
-            if projects.needs_reload():
+            self.session_id = hist.save(self.messages, self.session_id, project=self.project)
+            if self.project != projects.active():
                 # проект переключили через инструмент projects — память/скиллы/папка другие
-                self.system = build_system()
                 self.reset()
                 on_event({"type": "status", "s": "проект переключён — контекст сброшен"})
-        on_event({"type": "done", "text": final, "todos": tools.TODOS, "usage": self.last_usage})
+        on_event({"type": "done", "outcome": outcome, "text": final, "todos": self.todos.copy(), "usage": self.last_usage})
         return final
 
     def compact(self):
         """Сжатие контекста (аналог /compact в Claude Code): история -> сводка.
         Прерывается Стопом (StopRun) — тоже через _open/_cur_conn."""
-        srv.start_brain(abort_check=self._stop_requested)
         msgs = [m for m in self.messages if m["role"] != "system"]
         if len(msgs) < 2:
             return "Сжимать нечего — диалог короткий."
+        srv.start_brain(abort_check=self._stop_requested)
         lines = []
         for m in msgs:
             if m["role"] == "user":
@@ -1018,6 +1099,15 @@ class Agent:
                 lines.append("ТЫ: %s%s" % (c, (" [вызвал инструменты: " + names + "]") if names else ""))
             elif m["role"] == "tool":
                 lines.append("  (результат инструмента): " + (m.get("content") or "")[:300])
+        transcript = "\n".join(lines)
+        limit = max(1, int(cfg("compact_max_chars", 24000)))
+        if len(transcript) > limit:
+            # Оставляем исходную цель и преимущественно последние действия.
+            marker = "\n[… пропущено …]\n"
+            head = min(len(lines[0]), limit // 4)
+            tail = limit - head - len(marker)
+            transcript = (transcript[:head] + marker + transcript[-tail:]
+                          if tail > 0 else transcript[-limit:])
         body = {
             "model": "klod",
             "messages": [
@@ -1025,7 +1115,7 @@ class Agent:
                 {"role": "user", "content":
                     "Сожми диалог в компактную сводку для продолжения работы: какая была задача, "
                     "что уже сделано (файлы, команды, результаты), какие решения приняты, что осталось. "
-                    "Только сводка.\n\n" + "\n".join(lines)[:cfg("compact_max_chars", 24000)]},
+                    "Только сводка.\n\n" + transcript},
             ],
             "temperature": 0.2, "max_tokens": 2000}
         try:
@@ -1047,22 +1137,29 @@ class Agent:
             raise
         finally:
             self._close(conn)
-        summary = data["choices"][0]["message"]["content"]
-        self.messages = [
+        try:
+            summary = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            summary = None
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("Модель не вернула сводку. История сохранена без изменений.")
+        summary = summary.strip()
+        compacted = [
             {"role": "system", "content": self.system},
             {"role": "user", "content": "[Сводка предыдущей части диалога]\n" + summary},
             {"role": "assistant", "content": "Сводку принял, контекст восстановлен. Продолжаем."},
         ]
         # Состояние задачи переживает сжатие: подсказываем его модели, чтобы она
         # продолжила с того же места молча, без «а что мы делаем?»
-        state = self._read_task_state()
+        state = self._task_state
         if state:
-            self.messages.append({"role": "user", "content":
+            compacted.append({"role": "user", "content":
                 "[Файл состояния задачи (%s) — актуален]:\n%s\n\n"
                 "Продолжай работу строго по этому состоянию: бери следующий невыполненный "
                 "шаг плана. Пользователя вопросами «что мы делаем / на чём остановились» "
                 "не беспокой — всё нужное здесь и на диске." % (self._state_path(), state[:6000])})
-        self.session_id = hist.save(self.messages, self.session_id)
+        self.session_id = hist.save(compacted, self.session_id, project=self.project)
+        self.messages = compacted
         self.last_usage = {"prompt": (len(self.system) + len(summary)) // 3 + 20,
                            "completion": 0, "n_ctx": cfg("n_ctx", 16384), "estimated": True}
         return "Контекст сжат: %d сообщений -> сводка из %d символов." % (len(msgs), len(summary))

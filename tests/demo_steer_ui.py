@@ -31,7 +31,7 @@ projects.list = lambda: [{"name": "demo", "path": CODE, "active": True}]
 projects.ensure_dirs = lambda: None
 
 import klod.history as hist
-hist.save = lambda msgs, sid=None: sid or "demo"
+hist.save = lambda msgs, sid=None, project=None: sid or "demo"
 hist.lst = lambda **k: []
 hist.tree = lambda **k: []
 

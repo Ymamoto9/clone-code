@@ -1,9 +1,34 @@
 # -*- coding: utf-8 -*-
 """Clone Code — локальный агент-кодер (как Claude Code, но на своих моделях)."""
-import json, os, threading
+import json, os, tempfile, threading
+from contextlib import contextmanager
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _LOCK = threading.Lock()
+
+def write_json(path, data, *, indent=None):
+    """Замена в том же каталоге. При сбое старый файл остаётся целым."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+@contextmanager
+def _config_lock(path):
+    # Блокируем отдельный файл: сам config.json заменяется при записи.
+    with _LOCK, open(path + ".lock", "a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield  # закрытие файла освобождает блокировку
 
 def load():
     """config.json рядом с klod.py. Если его нет (запуск из исходников без установщика) —
@@ -18,8 +43,9 @@ def load():
         base.setdefault("workdir", os.path.join(os.path.expanduser("~"), "CloneCode"))
         base.setdefault("projects", {"main": {"path": base["workdir"]}})
         os.makedirs(base["workdir"], exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(base, f, ensure_ascii=False, indent=2)
+        with _config_lock(path):
+            if not os.path.isfile(path):
+                write_json(path, base, indent=2)
     with open(path, encoding="utf-8") as f:
         return _absolutize(json.load(f))
 
@@ -56,8 +82,17 @@ def features():
     return {k: bool(f.get(k, d)) for k, d in FEATURE_DEFAULTS.items()}
 
 def set_cfg(key, value):
-    """Изменить ключ и сохранить config.json (активный проект, реестр проектов)."""
-    with _LOCK:
-        CFG[key] = value
-        with open(os.path.join(ROOT, "config.json"), "w", encoding="utf-8") as f:
-            json.dump(CFG, f, ensure_ascii=False, indent=2)
+    update_cfg({key: value})
+
+def update_cfg(changes):
+    """Сохранить связанные ключи вместе, сохранив чужие правки других ключей."""
+    path = os.path.join(ROOT, "config.json")
+    with _config_lock(path):
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        else:
+            data = CFG.copy()
+        data.update(changes)
+        write_json(path, data, indent=2)
+        CFG.update(_absolutize(changes.copy()))

@@ -30,7 +30,7 @@ projects.active = lambda: "test"
 projects.needs_reload = lambda: False
 
 import klod.history as hist
-hist.save = lambda msgs, sid=None: sid or "sess_test"
+hist.save = lambda msgs, sid=None, project=None: sid or "sess_test"
 
 import klod.server as srv
 srv._alive = lambda port: True
@@ -50,7 +50,6 @@ from klod.agent import Agent
 
 # ---------- фейковый llama-server ----------
 
-FAKE_PORT = 18955
 REQUESTS = []            # разобранные тела запросов
 SCRIPT = []              # список callable(body) -> (bytes, ctype) по индексу запроса
 _IDX = [0]
@@ -121,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 def start_fake():
-    srv_inst = ThreadingHTTPServer(("127.0.0.1", FAKE_PORT), Handler)
+    srv_inst = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv_inst.serve_forever, daemon=True).start()
     return srv_inst
 
@@ -136,8 +135,6 @@ def run_agent(ag, text):
     done = threading.Event()
     def on_event(ev):
         events.append(ev)
-        if ev.get("type") == "done":
-            done.set()
     box = {}
     def run():
         box["final"] = ag.run_stream(text, on_event)
@@ -159,10 +156,10 @@ def check(name, cond, detail=""):
     LOGF.flush()
 
 def main():
-    config.CFG["brain_port"] = FAKE_PORT
+    fake = start_fake()
+    config.CFG["brain_port"] = fake.server_port
     config.CFG["fast_model"] = None
     config.CFG["autocompact"] = 2.0            # автокомпакт в тесте не срабатывает
-    fake = start_fake()
 
     # --- 1. Стиринг посреди задачи: ход прерван, дополнение в контексте, задача жива ---
     ev_req2 = threading.Event()
@@ -172,6 +169,8 @@ def main():
             {"task": "шаг А", "status": "done"},
             {"task": "шаг Б", "status": "in_progress"}]}),
         lambda b: sse_text("работаю по плану А " * 60, delay=0.2, on_first=ev_req2.set),
+        lambda b: sse_text("Готово преждевременно."),
+        lambda b: sse_tool("todo", {"todos": [{"task": "шаг А", "status": "done"}, {"task": "шаг Б", "status": "done"}]}),
         lambda b: sse_text("Готово с учётом дополнения."),
     )
     th = threading.Thread(target=lambda: run_agent(ag, "Сделай задачу А"), daemon=True)
@@ -196,7 +195,8 @@ def main():
     check("стиринг: задача ДОЖИЛА и завершилась", done_ev.is_set() and not ag.stop_flag)
     final = events_box.get("final", "")
     check("стиринг: финал не «остановлено» и не ошибка",
-          final and "остановлено" not in final and "ошибка" not in final.lower(), final)
+          final == "Готово с учётом дополнения.", final)
+    check("незакрытый план вызывает продолжение", any("план не завершён" in e.get("s", "") for e in evs))
     inj = [rq for rq in REQUESTS
            if any("[Дополнение пользователя ПОСРЕДИ задачи] СМЕНИ ПЛАН" in (m.get("content") or "")
                   for m in rq.get("messages", []))]
@@ -209,6 +209,7 @@ def main():
 
     # --- 2. Автономность never: ask_user авто-отвечается, ask_fn НЕ вызывается ---
     ag2 = Agent(ask_fn=lambda q, o: (_asks.append(q), "нет ответа")[1], model="brain")
+    ag2.autonomy = "never"
     _asks = []
     reset_script(
         lambda b: sse_tool("ask_user", {"question": "Что дальше?", "options": ["А", "Б"]}),
@@ -246,6 +247,7 @@ def main():
     reset_script(
         lambda b: sse_tool("todo", {"todos": [{"task": "рутина", "status": "pending"}]}),
         lambda b: sse_tool("run_cmd", {"command": "echo GATE_OK"}),
+        lambda b: sse_tool("todo", {"todos": [{"task": "рутина", "status": "done"}]}),
         lambda b: sse_text("Сделано."),
     )
     ok, final, evs4 = run_agent(ag4, "план и команда")
@@ -270,8 +272,7 @@ def main():
     ag6 = Agent(ask_fn=lambda q, o: "ок", model="brain")
     ag6._task_goal = "Сделай задачу А"
     ag6._task_notes = ["СМЕНИ ПЛАН: теперь делай Б"]
-    import klod.tools as ktools
-    ktools.TODOS[:] = [{"task": "шаг Б", "status": "in_progress"}]
+    ag6.todos[:] = [{"task": "шаг Б", "status": "in_progress"}]
     ag6._write_task_state()
     ag6.messages = [
         {"role": "system", "content": ag6.system},
@@ -293,11 +294,13 @@ def main():
     for name, okk, det in fails:
         print("  FAIL:", name, det)
     sys.stdout.flush()
+    return int(bool(fails))
 
 if __name__ == "__main__":
     import sys, traceback
+    exit_code = 1
     try:
-        main()
+        exit_code = main()
     except Exception:
         err = traceback.format_exc()
         print(err, flush=True)
@@ -312,4 +315,4 @@ if __name__ == "__main__":
             shutil.rmtree(TMP, ignore_errors=True)
         except Exception:
             pass
-        os._exit(0)   # atexit-хуки server.py не должны убить модели живого приложения
+        os._exit(exit_code)   # atexit-хуки server.py не должны убить модели живого приложения

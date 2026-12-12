@@ -1,5 +1,7 @@
 # Личное и локальное — никогда не попадает в репозиторий
 config.json
+config.json.lock
+config.json.*.tmp
 config.json.bak-*
 klod_work/
 _backup*/
@@ -9,6 +11,10 @@ installer-error.log
 vendor/промпт_движение.txt
 vendor/comfy_dir.txt
 PRIVATE_PROJECT_HANDOFF.md
+PRIVATE_PRODUCT_VISION.md
+/AGENTS.md
+/PRIVATE_KIMI_TASK.md
+/PRIVATE_UI_REVIEW.md
 
 # Python
 .venv/

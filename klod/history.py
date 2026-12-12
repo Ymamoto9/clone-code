@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """История диалогов: сохранение/список/загрузка (аналог /resume Claude Code).
 
-Файлы: {workdir}/sessions/<id>.json, id вида 20261126_104322.
+Файлы: {workdir}/sessions/<id>.json, id вида 20261126_104322 или с уникальным суффиксом.
 Системный промпт не сохраняется — при загрузке подставляется свежий
 (память и скиллы могли обновиться).
 
@@ -10,7 +10,8 @@
   archived     — в архиве (не показывается в обычном списке)
   title_custom — заголовок переименован вручную, автогенерацию не трогать
 """
-import json, os, shutil, time
+import json, os, re, shutil, time, uuid
+from .config import write_json
 from . import projects
 
 def _dir(project=None):
@@ -19,27 +20,32 @@ def _dir(project=None):
     return d
 
 def _fp(sid, project=None):
-    return os.path.join(_dir(project), str(sid) + ".json")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{12})?", sid):
+        return None
+    return os.path.join(_dir(project), sid + ".json")
 
 def _read(sid, project=None):
     fp = _fp(sid, project)
-    if not os.path.isfile(fp):
+    if not fp or not os.path.isfile(fp):
         return None
     try:
         with open(fp, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("id") == sid and isinstance(data.get("messages"), list):
+            return data
     except Exception:
         return None
 
-def save(messages, sid=None):
+def save(messages, sid=None, project=None):
     """Сохраняет диалог (без system). Возвращает id сессии."""
     msgs = [m for m in messages if m["role"] != "system"]
     if not msgs:
         return sid
+    project = project or projects.active()
     # при дозаписи в существующую сессию — беречь ручные метаданные
     meta = {}
     if sid:
-        old = _read(sid)
+        old = _read(sid, project)
         if old:
             for k in ("pinned", "archived", "title_custom", "title"):
                 if old.get(k) is not None:
@@ -49,13 +55,15 @@ def save(messages, sid=None):
     title = (first_user or "диалог").strip().replace("\n", " ")[:80] or "диалог"
     if meta.get("title_custom"):
         title = meta["title"]
-    sid = sid or time.strftime("%Y%m%d_%H%M%S")
+    sid = sid or time.strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:12]
+    fp = _fp(sid, project)
+    if not fp:
+        raise ValueError("Некорректный идентификатор диалога")
     data = {"id": sid, "title": title, "ts": int(time.time()), "messages": msgs}
     for k in ("pinned", "archived", "title_custom"):
         if k in meta:
             data[k] = meta[k]
-    with open(_fp(sid), "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+    write_json(fp, data)
     return sid
 
 def lst(archived=False, limit=30, project=None):
@@ -66,10 +74,8 @@ def lst(archived=False, limit=30, project=None):
     for fn in sorted(os.listdir(d), reverse=True):
         if not fn.endswith(".json"):
             continue
-        try:
-            with open(os.path.join(d, fn), encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
+        data = _read(fn[:-5], project)
+        if not data:
             continue
         if bool(data.get("archived")) != archived:
             continue
@@ -82,14 +88,8 @@ def lst(archived=False, limit=30, project=None):
     return out[:limit]
 
 def load(sid):
-    fp = _fp(sid)
-    if not os.path.isfile(fp):
-        return None
-    try:
-        with open(fp, encoding="utf-8") as f:
-            return json.load(f)["messages"]
-    except Exception:
-        return None
+    data = _read(sid)
+    return data["messages"] if data else None
 
 def tree(archived=False, limit=30):
     """Сессии по всем проектам: [{name, active, sessions:[...], total}] —
@@ -97,7 +97,7 @@ def tree(archived=False, limit=30):
     out = []
     for p in projects.list():
         s = lst(archived=archived, limit=limit, project=p["name"])
-        total = len(os.listdir(_dir(p["name"]))) if os.path.isdir(_dir(p["name"])) else 0
+        total = sum(fn.endswith(".json") for fn in os.listdir(_dir(p["name"])))
         out.append({"name": p["name"], "active": p["active"],
                     "path": p["path"], "sessions": s, "total": total})
     return out
@@ -148,8 +148,7 @@ def rename(sid, title, project=None):
         return False, "нет такой сессии"
     data["title"] = title[:120]
     data["title_custom"] = True
-    with open(_fp(sid, project), "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+    write_json(_fp(sid, project), data)
     return True, "Переименовал: «%s»." % data["title"]
 
 def set_flag(sid, key, value, project=None):
@@ -160,13 +159,12 @@ def set_flag(sid, key, value, project=None):
         data[key] = True
     else:
         data.pop(key, None)
-    with open(_fp(sid, project), "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+    write_json(_fp(sid, project), data)
     return True, ""
 
 def delete(sid, project=None):
     fp = _fp(sid, project)
-    if not os.path.isfile(fp):
+    if not fp or not os.path.isfile(fp):
         return False, "нет такой сессии"
     os.remove(fp)
     return True, "Диалог удалён."
@@ -177,13 +175,10 @@ def move(sid, project, src=None):
     src = projects._safe(src) if src else projects.active()
     if project == src:
         return False, "Диалог уже в проекте «%s»." % project
-    s_dir = os.path.join(projects.data_dir(src), "sessions")
-    fp = os.path.join(s_dir, str(sid) + ".json")
-    if not os.path.isfile(fp):
+    fp = _fp(sid, src)
+    if not fp or not os.path.isfile(fp):
         return False, "нет такой сессии"
-    t_dir = os.path.join(projects.data_dir(project), "sessions")
-    os.makedirs(t_dir, exist_ok=True)
-    dst = os.path.join(t_dir, os.path.basename(fp))
+    dst = _fp(sid, project)
     if os.path.exists(dst):
         return False, "В проекте «%s» уже есть сессия с этим id." % project
     shutil.move(fp, dst)

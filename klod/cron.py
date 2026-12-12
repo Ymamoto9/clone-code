@@ -129,11 +129,10 @@ def stop_current():
 
 def _execute(job):
     from .agent import Agent
-    from . import tools as _tools
-    _tools._TODO_IMMUNE.on = True          # поток крона не трогает план основного агента
     t0 = time.time()
     try:
         sub = Agent(ask_fn=lambda q, o: "Без вопросов — выбери разумный вариант сам и продолжай.")
+        sub.persist_task_state = False
         _CURRENT["agent"] = sub
         final = sub.run_stream(job["prompt"], lambda ev: None)
     except Exception as e:
