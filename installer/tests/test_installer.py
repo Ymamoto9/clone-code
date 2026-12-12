@@ -439,6 +439,7 @@ class Config(unittest.TestCase):
         self.assertEqual(cfg["features"], {"agent": True, "vision": True, "image": True, "video": True, "voice": False, "telegram": True})
         self.assertEqual(cfg["projects"]["main"]["path"], plan["data_dir"])
         self.assertFalse(cfg["telegram_public"])
+        self.assertEqual(cfg["civitai_api"], "https://civitai.red")
         self.assertEqual(cfg["installed"]["models"], sorted(["qwen3_4b", "qwen36_35b", "vlm_3b", "animagine", "wan22_i2v"]))
         self.assertEqual(cfg["installed"]["brain"], "Qwen3.6-35B-A3B")
         self.assertEqual(cfg["installed"]["fast"], "Qwen3-4B-Instruct-2507")
@@ -615,7 +616,7 @@ class Download(unittest.TestCase):
             n, new = tasks.download(self.src(), dest)
         self.assertTrue(new)
         self.assertEqual(n, len(self.data))
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 2)
         with open(dest, "rb") as f:
             self.assertEqual(hashlib.sha256(f.read()).hexdigest(), RangeHandler.sha)
 
@@ -639,6 +640,37 @@ class Download(unittest.TestCase):
         self.assertEqual([s["url"] for s in public], [src["url"], src["url"].replace("huggingface.co", "hf-mirror.com")])
         self.assertEqual(private, [src])
         self.assertNotIn("Authorization", str(public))
+
+    def test_studio_without_hugging_face(self):
+        for ram in (8, 16, 32):
+            plan = core.build_plan(opts(local_only=True), fake_hw(ram))
+            self.assertEqual(plan["order"], ["uv"])
+            self.assertFalse(plan["models"])
+            config = core.make_config(plan)
+            self.assertFalse(config["features"]["agent"])
+            self.assertFalse(config["brain_model"])
+            self.assertFalse(core.merge_config({"brain_model": "missing.gguf"}, config)["brain_model"])
+            self.assertEqual(core.merge_config({"brain_model": __file__}, config)["brain_model"], __file__)
+
+    def test_head_reset_then_interrupted_get(self):
+        dest = os.path.join(self.tmp, "file.bin")
+        RangeHandler.drop_after = (len(self.data) // 3, 1)
+        with mock.patch.object(tasks, "probe", side_effect=urllib.error.URLError("reset")):
+            tasks.download(self.src(), dest, attempts=2)
+        with open(dest, "rb") as file:
+            self.assertEqual(file.read(), self.data)
+        self.assertEqual(RangeHandler.hits, 2)
+
+    def test_head_reset_falls_back_to_direct_get(self):
+        dest = os.path.join(self.tmp, "file.bin")
+        with mock.patch.object(tasks, "probe", side_effect=urllib.error.URLError(
+                ConnectionResetError(10054, "Удалённый хост принудительно разорвал подключение"))):
+            n, new = tasks.download(self.src(), dest, attempts=1)
+        self.assertTrue(new)
+        self.assertEqual(n, len(self.data))
+        self.assertEqual(RangeHandler.hits, 1)
+        with open(dest, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), RangeHandler.sha)
 
     def test_resume_after_connection_drop(self):
         dest = os.path.join(self.tmp, "file.bin")
@@ -852,9 +884,29 @@ class Orchestration(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.calls = []
+        folders = {k: os.path.join(self.tmp, k) for k in ("desktop", "programs", "startup")}
+        self.enterContext(mock.patch.object(tasks, "shell_folders", return_value=folders))
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_shortcut_icon_follows_content(self):
+        plan = {"install_dir": self.tmp, "features": {"agent"}}
+        with mock.patch.object(tasks, "make_shortcut") as shortcut:
+            paths = []
+            for content in (b"original", b"original", b"changed"):
+                with open(os.path.join(self.tmp, "icon.ico"), "wb") as icon:
+                    icon.write(content)
+                install.Installer(plan).step_shortcuts({})
+                self.assertEqual(shortcut.call_count, 2)
+                desktop, menu = shortcut.call_args_list
+                self.assertEqual(desktop.args[4], menu.args[4])
+                paths.append(desktop.args[4])
+                with open(paths[-1], "rb") as saved:
+                    self.assertEqual(saved.read(), content)
+                shortcut.reset_mock()
+            self.assertEqual(paths[0], paths[1])
+            self.assertNotEqual(paths[1], paths[2])
 
     def test_full_run_offline(self):
         plan = core.build_plan(opts(models={"qwen3_4b", "vlm_3b", "animagine"},
@@ -944,13 +996,11 @@ class Orchestration(unittest.TestCase):
             for m in (("cudart64_12.dll",) if "cudart" in arcname else ("llama-server.exe",) if arcname.startswith("_dl_llama") else ("uv.exe",)):
                 open(os.path.join(dest, m), "w").close()
 
-        tasks.download, tasks.extract_zip, tasks.extract_7z, tasks.setup_python = fake_download, fake_extract, fake_extract, lambda *a, **k: "py"
-        try:
+        with mock.patch.multiple(tasks, download=fake_download, extract_zip=fake_extract, extract_7z=fake_extract,
+                                 setup_python=lambda *a, **k: "py"):
             first = inst.run()
             seen.clear()
             second = install.Installer(plan, ui=install.NullUI(), options={"shortcuts_desktop": False, "shortcuts_startmenu": False}).run()
-        finally:
-            pass
         self.assertEqual(first["skipped"], 0)
         self.assertGreater(second["skipped"], 0)
         self.assertEqual(seen, [], "при повторном прогоне ничего не скачивается заново")

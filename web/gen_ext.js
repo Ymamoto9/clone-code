@@ -444,12 +444,10 @@ const GenExt = (() => {
   /* ---------------------------------------------------------- библиотека шаблонов */
   function renderTemplates(f) {
     const modes = h("div", { class: "chips gx-template-modes" },
-      button("🖼 Работы и промпты Civitai", () => openCivitai("works"), "chip" + (X.tplMode === "civitai" ? " on" : "")),
-      button("✨ Подборки Clone Code", () => { X.tplMode = "ready"; refresh(); loadReady(); }, "chip" + (X.tplMode === "ready" ? " on" : "")),
-      button("📚 Шаблоны ComfyUI", () => { X.tplMode = "comfy"; refresh(); loadTemplates(); }, "chip" + (X.tplMode === "comfy" ? " on" : "")),
-      button("📝 Мои промпты", () => { X.tplMode = "mine"; X.mineLoaded = false; refresh(); loadMine(); }, "chip" + (X.tplMode === "mine" ? " on" : "")),
-      h("a", { class: "btn-sm gx-link", href: "https://syntx.ai/ru/trends", target: "_blank", rel: "noreferrer",
-        title: "У SYNTX нет публичного API с проверяемыми локальными моделями — открываем оригинал, а не имитируем импорт" }, "SYNTX тренды ↗"));
+      button("Тренды", () => openCivitai("works"), "chip" + (X.tplMode === "civitai" ? " on" : "")),
+      button("Подборки Clone Code", () => { X.tplMode = "ready"; refresh(); loadReady(); }, "chip" + (X.tplMode === "ready" ? " on" : "")),
+      button("Шаблоны ComfyUI", () => { X.tplMode = "comfy"; refresh(); loadTemplates(); }, "chip" + (X.tplMode === "comfy" ? " on" : "")),
+      button("Мои промпты", () => { X.tplMode = "mine"; X.mineLoaded = false; refresh(); loadMine(); }, "chip" + (X.tplMode === "mine" ? " on" : "")));
     f.append(modes);
     if (X.tplMode === "mine") return renderMine(f);
     if (X.tplMode === "civitai") return renderCivitai(f);
@@ -629,7 +627,7 @@ const GenExt = (() => {
       draft = { kind: "batch", prompt: b.prompt || "", negative: b.negative || "", engine: b.engine || "", batch: b, opts: {}, adult: S.adult };
     } else {
       const opts = {};
-      for (const k of ["ratio", "mp", "count", "seed", "steps", "cfg", "keep", "denoise", "magic", "maskRequired", "collage", "color", "topic"]) if (sp[k] != null) opts[k] = clone(sp[k]);
+      for (const k of ["ratio", "mp", "count", "seed", "steps", "cfg", "keep", "denoise", "magic", "maskRequired", "focusEdit", "recompose", "collage", "color", "topic"]) if (sp[k] != null) opts[k] = clone(sp[k]);
       draft = { kind: sp.kind || S.tab, prompt: sp.prompt || "", negative: sp.negative || "", engine: sp.engine || S.engine, opts, batch: null, adult: !!sp.adult };
     }
     editPrompt(draft);
@@ -810,7 +808,7 @@ const GenExt = (() => {
     refresh(); loadCvWorks(false);
   }
   const CV_THEMES = [
-    ["all", "Все тематики"], ["photo", "Реализм и фото"], ["anime", "Аниме и мультфильмы"],
+    ["all", "Все"], ["usable", "С промптом"], ["photo", "Реализм и фото"], ["anime", "Аниме и мультфильмы"],
     ["fantasy", "Фэнтези и игры"], ["portrait", "Портреты"], ["nature", "Природа и архитектура"],
   ];
   const CV_THEME_RE = {
@@ -821,6 +819,7 @@ const GenExt = (() => {
     nature: /nature|forest|landscape|city|architecture|building|mountain|природ|лес|город|архитект/i,
   };
   function cvThemeMatch(w) {
+    if (X.cvTheme === "usable") return !!w.has_prompt;
     return X.cvTheme === "all" || (CV_THEME_RE[X.cvTheme] || /./).test(`${w.base || ""} ${(w.spec || {}).prompt || ""}`);
   }
   function renderCvWorks(f) {
@@ -829,24 +828,26 @@ const GenExt = (() => {
       h("div", { class: "row" },
         select(X.cvType, [["image", "Картинки"], ["video", "Видео"]], v => { X.cvType = v; X.cvWorks = null; loadCvWorks(false); }),
         select(X.cvWorkSort, [["Most Reactions", "С наибольшей реакцией"], ["Most Comments", "Обсуждаемые"], ["Newest", "Новые"]], v => { X.cvWorkSort = v; X.cvWorks = null; loadCvWorks(false); }),
-        select(X.cvTheme, CV_THEMES, v => { X.cvTheme = v; refresh(); }),
+
         button("Обновить", () => { X.cvWorks = null; loadCvWorks(false); }, "btn-sm")),
       X.cvModel ? h("div", { class: "row" }, h("span", { class: "pill" }, "Модель: " + X.cvModel.name),
         button("Показать все модели", () => { X.cvModel = null; X.cvVersion = 0; X.cvWorks = null; loadCvWorks(false); }, "btn-sm")) : null,
-      h("p", { class: "note" }, "У части работ автор не опубликовал метаданные. Кнопка «Применить» появляется только при наличии промпта."));
+      h("div", { class:"chips gx-themes" }, CV_THEMES.map(([id,label]) =>
+        button(label, () => { X.cvTheme=id; refresh(); }, "chip" + (X.cvTheme===id ? " on" : "")))));
+    f.append(h("div",{class:"gx-feed-title"},h("b",null,"Вдохновение"),h("span",null,"Работы сообщества Civitai")));
     f.append(controls);
     if (!d) { f.append(h("div", { class: "note" }, "Загружаю работы Civitai…")); return; }
     if (d.ok === false) f.append(h("div", { class: "form-error" }, d.msg || "Галерея недоступна"));
     const grid = h("div", { class: "gx-template-grid gx-cv-works" });
     const visibleWorks = (d.items || []).filter(cvThemeMatch);
     for (const w of visibleWorks) {
-      const preview = w.thumb ? h("img", { src: w.thumb, alt: S.adult ? "18+ работа Civitai" : "Работа Civitai", loading: "lazy", onerror: e => { e.target.style.display = "none"; } }) : h("div", { class: "gx-cv-no-preview" }, w.type === "video" ? "🎬" : "🖼");
+      const preview = w.thumb ? h("img", { src: w.thumb, alt: S.adult ? "18+ работа Civitai" : "Работа Civitai", loading: "lazy", onerror: e => { e.target.replaceWith(h("span", {class:"gx-cv-no-preview"},"Превью недоступно")); } }) : h("div", { class: "gx-cv-no-preview" }, w.type === "video" ? "🎬" : "🖼");
       grid.append(h("article", { class: "gx-template-card" },
-        h("button", { class: "gx-template-preview", onclick: () => cvWorkDetail(w) }, preview),
+        h("button", { class: "gx-template-preview", "aria-label":"Подробнее · "+(w.username || w.id), onclick: () => cvWorkDetail(w) }, preview),
+        h("span",{class:"gx-hearts"},"♥ "+Number(w.stats?.likeCount || 0).toLocaleString("ru-RU")),
         h("div", { class: "gx-template-body" }, h("b", null, `${w.username || "Civitai"} · #${w.id}`),
           h("p", null, w.has_prompt ? w.spec.prompt : "Промпт не опубликован — доступен только просмотр."),
           h("div", { class: "gx-template-tags" }, h("span", null, w.type === "video" ? "Видео" : "Картинка"), w.base ? h("span", null, w.base) : null, w.has_lora ? h("span", null, "Есть LoRA") : null),
-          h("small", { class: "muted" }, `${w.width || "—"}×${w.height || "—"} · ♥ ${Number((w.stats || {}).likeCount || 0).toLocaleString("ru-RU")}`),
           h("div", { class: "row" }, button("Подробнее", () => cvWorkDetail(w)),
             w.has_prompt ? button("▶ Применить", () => applyCvWork(w), "btn-gen") : null))));
     }
@@ -926,7 +927,7 @@ const GenExt = (() => {
   /* ---------------------------------------------------------- докачка моделей */
   async function openModels(cap) {
     X.modelCap = cap || "t2i";
-    modal("Добавить модель", true);
+    modal(["agent", "vision", "features"].includes(X.modelCap) ? "Модели и компоненты" : "Добавить модель", true);
     await loadModels();
     clearInterval(modelTimer);
     modelTimer = setInterval(async () => {
@@ -944,9 +945,12 @@ const GenExt = (() => {
     }
   }
   function capMatch(g) {
+    if (X.modelCap === "agent") return g.kind === "llm";
+    if (X.modelCap === "vision") return g.kind === "vlm";
+    if (X.modelCap === "features") return g.kind === "feature";
     if (X.modelCap === "upscale") return g.id === "upscale";
     if (X.modelCap === "video") return g.id === "wan";
-    return (g.caps || []).includes(X.modelCap);
+    return g.kind === "image" && (g.caps || []).includes(X.modelCap);
   }
   function renderModels() {
     const box = document.querySelector(".gx-modal");
@@ -954,12 +958,16 @@ const GenExt = (() => {
     if (!box || !d) return;
     const scroll = box.scrollTop;
     box.innerHTML = "";
+    const categories = [["agent", "Агент"], ["vision", "Зрение"], ["t2i", "Картинки"], ["edit", "ИИ-правка"],
+      ["video", "Видео"], ["upscale", "Увеличение"], ["features", "Функции"]];
+    box.append(h("div", { class: "chips gx-model-tabs" }, categories.map(([id, label]) =>
+      button(label, async () => { X.modelCap = id; X.modelData = null; await loadModels(); }, "chip" + (X.modelCap === id ? " on" : "")))));
     box.append(h("div", { class: "gx-models-summary" },
       h("span", null, `ОЗУ: ${d.hw.ram == null ? "—" : d.hw.ram + " ГБ"}`),
       h("span", null, `VRAM: ${d.hw.vram == null ? "не определена" : d.hw.vram + " ГБ"}`),
       h("span", null, `Свободно: ${fmtGB(d.disk_free)}`),
       h("span", { class: "note" }, d.dir),
-      button("📁 Папка моделей", async () => { try { await post("models/openfolder", {}); } catch (e) { alert(e.message); } })));
+      button("📁 Папка моделей", async () => { try { await post("models/openfolder", { cap: X.modelCap }); } catch (e) { alert(e.message); } })));
     const token = h("input", { class: "gt sm", type: "password", placeholder: d.token ? "Токен Hugging Face сохранён" : "Токен Hugging Face — только для закрытой Ideogram" });
     token.value = X.hfToken;
     token.addEventListener("input", () => { X.hfToken = token.value; });
@@ -978,24 +986,29 @@ const GenExt = (() => {
         const dl = f.dl;
         files.append(h("div", { class: "gx-file-row" },
           h("span", { class: f.installed ? "ok" : "muted" }, f.installed ? "✓" : "○"),
-          h("span", { class: "gx-file-name", title: f.rel }, f.file),
-          h("span", null, fmtGB(f.size)),
-          dl && ["downloading", "queued", "pausing"].includes(dl.state) ? h("span", { class: "gx-dl" }, `${dl.pct}% · ${dl.speed ? (dl.speed / 1048576).toFixed(1) + " МБ/с" : dl.state}`,
+          h("span", { class: "gx-file-name", title: f.rel }, f.addon && f.kind !== "file" ? f.title : f.file),
+          h("span", null, f.size ? fmtGB(f.size) : (f.kind === "file" ? "—" : "архив")),
+          dl && ["downloading", "queued", "pausing"].includes(dl.state) ? h("span", { class: "gx-dl" }, dl.verify ? "Проверка файла…" : `${dl.pct}% · ${dl.speed ? (dl.speed / 1048576).toFixed(1) + " МБ/с" : dl.state}`,
             button("⏸", async () => { await post("models/pause", { key: f.key }); await loadModels(); }, "btn-sm", "Пауза")) : null,
           dl && ["paused", "error"].includes(dl.state) ? h("span", { class: "gx-dl err" }, dl.error || "Пауза",
             button("▶", async () => { await post("models/start", { key: f.key, token: X.hfToken }); await loadModels(); }, "btn-sm", "Продолжить")) : null,
           dl && ["downloading", "queued", "paused", "error"].includes(dl.state) ? button("✕", async () => { await post("models/cancel", { key: f.key }); await loadModels(); }, "btn-sm", "Отменить и удалить .part") : null));
       }
-      const canSelect = capMatch(g) && g.installed && g.id !== "upscale";
+      const canSelect = capMatch(g) && g.installed && g.kind === "image" && g.id !== "upscale";
+      const canSelectAgent = g.kind === "llm" && g.installed;
+      const canConnect = g.installed && (g.kind === "vlm" || g.kind === "feature");
+      const downloadLabel = g.id === "telegram" ? "Включить" : (fit.level === "no" ? "Не подходит этому ПК" : `⬇ Скачать ${fmtGB(g.need)}`);
       list.append(h("article", { class: "gx-model-card" + (fit.level === "no" && !g.installed ? " off" : "") },
-        h("div", { class: "gx-model-card-head" }, h("div", null, h("b", null, g.name), h("small", null, `${g.style || ""} · ${g.license.join(", ")}`)),
+        h("div", { class: "gx-model-card-head" }, h("div", null, h("b", null, g.name), h("small", null, [g.style, ...g.license].filter(Boolean).join(" · "))),
           h("span", { class: "gx-model-size" }, g.installed ? "Установлена" : fmtGB(g.need))),
         h("p", null, g.what), g.best ? h("p", { class: "note" }, "Лучше всего: " + g.best) : null,
         g.speed ? h("p", { class: "note" }, "⏱ " + g.speed) : null,
         h("div", { class: "gx-fit " + fit.level }, fit.text),
         h("div", { class: "row" },
-          canSelect ? button("✓ Выбрать для работы", () => selectModel(g.id), "btn-gen") : null,
-          !g.installed ? button(fit.level === "no" ? "Не подходит этому ПК" : `⬇ Скачать ${fmtGB(g.need)}`, () => downloadGroup(g.id), "btn-gen", "", fit.level === "no" || g.downloading) : null,
+          canSelect ? button("✓ Выбрать для работы", () => selectModel(g.id, g.kind), "btn-gen") : null,
+          canSelectAgent ? button("✓ Выбрать в агенте", () => selectModel(g.id, g.kind), "btn-gen") : null,
+          canConnect ? button("✓ Подключить", () => downloadGroup(g.id), "btn-gen") : null,
+          !g.installed ? button(downloadLabel, () => downloadGroup(g.id), "btn-gen", "", fit.level === "no" || g.downloading) : null,
           g.page ? h("a", { class: "btn-sm gx-link", href: g.page, target: "_blank", rel: "noreferrer" }, "Страница модели ↗") : null),
         h("details", null, h("summary", null, `Файлы: ${g.items.length}${g.missing_n ? ` · скачать ещё ${g.missing_n}` : ""}`), files)));
     }
@@ -1006,7 +1019,17 @@ const GenExt = (() => {
     try { await post("models/start", { group: id, token: X.hfToken }); await loadModels(); }
     catch (e) { alert(e.message); }
   }
-  async function selectModel(id) {
+  async function selectModel(id, kind) {
+    if (kind === "llm") {
+      const g = (X.modelData.groups || []).find(x => x.id === id);
+      if (!g) return;
+      await post("models/select", { group: id });
+      const st = await (await fetch("/api/state")).json();
+      customModels = st.custom_models || [];
+      closeModal();
+      await pickMode("custom:" + g.name);
+      return;
+    }
     S.engine = id;
     if (X.batchOpen) X.batch.engine = id;
     closeModal();

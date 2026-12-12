@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
-"""«＋ Добавить модель» — какие модели можно докачать для режима «Генерация», и загрузчик
-с докачкой (пауза / продолжение после обрыва), проверкой размера и контрольной суммы.
+"""Каталог моделей и компонентов с докачкой (пауза / продолжение после обрыва).
+
+Модели ComfyUI описаны ниже, языковые модели, зрение и компоненты берутся из installer
+через genaddons. Внешние SafeTensor из Civitai используют ту же очередь.
 
 Каталог описывает ФАЙЛЫ движков из klod.gen.ENGINES: «подпапка/файл» в ComfyUI/models ->
 репозиторий Hugging Face. Сами движки (что умеет модель, как строится граф) живут в klod.gen.
@@ -147,6 +149,17 @@ def register_external(data):
 
 def item(rel):
     """Описание одного файла модели: где лежит, установлен ли, идёт ли загрузка."""
+    if str(rel or "").lower().startswith("addon:"):
+        from . import genaddons
+        try:
+            base = genaddons.item(rel)
+        except ValueError as e:
+            raise gen.GenError(str(e))
+        k = base["key"]
+        with ML:
+            t = TASKS.get(k)
+            base["dl"] = dict(t) if t else None
+        return base
     k = _key(rel)
     external = EXTERNAL.get(k)
     if external:
@@ -189,7 +202,10 @@ def _group_files(gid):
         return list(UPSCALE_GROUP["files"])
     for e in gen.ENGINES:
         if e["id"] == gid:
-            return list(e["files"])
+            files = list(e["files"])
+            if gid == "wan":
+                files += ["addon:node_ComfyUI-GGUF", "addon:node_ComfyUI-WanLightx2vScheduler"]
+            return files
     return []
 
 
@@ -291,10 +307,12 @@ def _fit(g, hw, need_bytes, disk_free):
 
 def catalog(cap=""):
     cap = str(cap or "").strip()
-    if cap and cap not in ("t2i", "edit", "video", "upscale"):
+    modes = ("t2i", "edit", "video", "upscale", "agent", "vision", "features")
+    if cap and cap not in modes:
         raise gen.GenError("Неизвестный режим каталога моделей: %s" % cap)
     hw = hardware()
-    md = gen.models_dir()
+    from . import genaddons
+    md = genaddons.models_root() if cap in ("agent", "vision", "features") else (gen.models_dir() or genaddons.models_root())
     try:
         disk_free = shutil.disk_usage(md or os.getcwd()).free
     except Exception:
@@ -314,6 +332,7 @@ def catalog(cap=""):
             fit["text"] += " · нужны расширения ComfyUI: " + ", ".join(nm)
         groups.append({
             "id": g["id"], "name": e["name"], "style": e.get("style") or "", "what": e.get("desc") or "",
+            "kind": "video" if g["id"] == "wan" else "image",
             "best": e.get("best") or "", "speed": e.get("speed") or "", "caps": e.get("caps") or [],
             "items": items, "installed": not missing, "missing_n": len(missing), "need": need,
             "gated": any(x["gated"] for x in missing), "fit": fit,
@@ -330,8 +349,18 @@ def catalog(cap=""):
                        fit=_fit(g, hw, sum(x["size"] or 0 for x in missing), disk_free),
                        page=items[0]["page"], license=[x["license"] for x in items],
                        downloading=any(x["dl"] and x["dl"]["state"] in ("downloading", "queued") for x in items)))
-    if cap:
+    if cap in ("t2i", "edit", "video", "upscale"):
         groups = [g for g in groups if (g["id"] == "upscale" if cap == "upscale" else cap in g["caps"])]
+    if cap in ("", "agent", "vision", "features"):
+        extra = genaddons.groups(hw, disk_free, item)
+        if cap == "agent":
+            groups = [g for g in extra if g["kind"] == "llm"]
+        elif cap == "vision":
+            groups = [g for g in extra if g["kind"] == "vlm"]
+        elif cap == "features":
+            groups = [g for g in extra if g["kind"] == "feature"]
+        else:
+            groups = extra + groups
     return {"ok": True, "groups": groups, "cap": cap, "dir": md, "hw": hw,
             "disk_free": disk_free, "token": bool(hf_token()),
             "comfy_running": gen.comfy_alive()}
@@ -399,6 +428,12 @@ def _probe_size(url, headers):
 
 
 def _download(t, it):
+    if it.get("addon"):
+        from . import genaddons
+        def progress(done, total, speed, checking=False):
+            with ML:
+                t.update(got=done, total=total, speed=speed, verify=checking)
+        return genaddons.download(t, it, t.get("token") or hf_token(), progress)
     part = it["path"] + ".part"
     os.makedirs(os.path.dirname(it["path"]), exist_ok=True)
     url = it["url"]
@@ -522,6 +557,8 @@ def _download(t, it):
     os.replace(part, it["path"])
     with ML:
         t["state"], t["got"], t["error"] = "done", got, None
+    from . import genaddons
+    genaddons.finish_legacy(rel=it["rel"])
 
 
 def _drop(path):
@@ -552,6 +589,9 @@ def _pump():
                 nxt["state"], nxt["error"] = "error", str(e)
             except Exception as e:
                 nxt["state"], nxt["error"] = "error", "%s: %s" % (type(e).__name__, e)
+            if nxt.get("state") == "error":
+                from . import feedback
+                feedback.report_job("download", RuntimeError(nxt.get("error")))
     finally:
         PUMP[0] = False
 
@@ -577,7 +617,19 @@ def start(key, token=""):
 
 
 def start_group(gid, token=""):
-    """Скачать всё недостающее для движка."""
+    """Скачать всё недостающее для движка или включить компонент без файлов."""
+    from . import genaddons
+    if genaddons.has_group(gid):
+        files = genaddons.item_ids(gid)
+        res = []
+        for iid in files:
+            it = item(genaddons.PREFIX + iid)
+            if not it["installed"]:
+                res.append(start(it["key"], token))
+        if not res:
+            genaddons.finish_group(gid)
+        msg = "В очереди %d файл(ов) — качаю по одному." % len(res) if res else "Компонент установлен и включён."
+        return {"ok": True, "n": len(res), "msg": msg}
     res, skipped = [], 0
     for f in _group_files(gid):
         it = _safe_item(f)
@@ -637,6 +689,15 @@ def handle_post(h, path, body):
         if body.get("group"):
             return h._json(start_group(str(body["group"]), str(body.get("token") or "")))
         return h._json(start(key, str(body.get("token") or "")))
+    if act == "select":
+        from . import genaddons
+        gid = str(body.get("group") or "")
+        if not genaddons.is_model_group(gid):
+            return h._json({"ok": False, "msg": "Неизвестная модель"}, 400)
+        if not all(item(genaddons.PREFIX + iid)["installed"] for iid in genaddons.item_ids(gid)):
+            return h._json({"ok": False, "msg": "Сначала скачай все файлы модели."}, 400)
+        genaddons.finish_group(gid)
+        return h._json({"ok": True, "msg": "Модель подключена."})
     if act == "pause":
         return h._json(pause(key))
     if act == "cancel":
@@ -645,7 +706,8 @@ def handle_post(h, path, body):
         return h._json({"ok": True, "saved": save_token(str(body.get("token") or "")),
                         "msg": "Токен сохранён." if str(body.get("token") or "").strip() else "Токен удалён."})
     if act == "openfolder":
-        d = gen.models_dir()
+        from . import genaddons
+        d = genaddons.models_root() if str(body.get("cap") or "") in ("agent", "vision", "features") else gen.models_dir()
         if not d or not os.path.isdir(d):
             return h._json({"ok": False, "msg": "Папка моделей не найдена: %s" % d}, 400)
         if os.name == "nt":

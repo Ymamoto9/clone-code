@@ -19,7 +19,14 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  await p.route('**/*',r=>{
   const u=new URL(r.request().url()),path=u.pathname;
   if(path.startsWith('/api/'))return r.fulfill({json:({
-   '/api/state':{model:'Qwen3-14B',features:{image:true}},'/api/sessions':[{name:'Мастерская',active:true,sessions:[{id:'one',title:'Приложение для заметок'},{id:'two',title:'Палитра для сайта'}]}],
+   '/api/gen/x/civitai/works':{items:['action-421.png','urban-421.png','ideogram-cat.jpg'].map((name,i)=>({
+     id:i+1,username:'Demo',thumb:'/demo/'+name,url:'/demo/'+name,type:'image',has_prompt:i!==2,spec:{prompt:i===1?'anime':'photo'}
+   }))},
+   '/api/state':{model:'Qwen3-14B',features:{image:true},custom_models:[{name:'Qwen3-4B',path:'test.gguf'}]},'/api/model':{ok:true,mode:'custom:Qwen3-4B',msg:'ok'},'/api/sessions':[{name:'Мастерская',active:true,sessions:[{id:'one',title:'Приложение для заметок'},{id:'two',title:'Палитра для сайта'}]}],
+   '/api/gen/x/models/catalog':{hw:{ram:16,vram:8},disk_free:10737418240,dir:'models',groups:[
+    {id:'qwen3_4b',kind:'llm',name:'Qwen3-4B',style:'Агент',what:'Тестовая модель',license:[],items:[],installed:true,need:0,fit:{level:'ok',text:'потянет'},caps:[]},
+    {id:'voice',kind:'feature',name:'Голосовой ввод',style:'Функция',what:'Тестовый компонент',license:[],items:[],installed:false,need:0,fit:{level:'ok',text:'потянет'},caps:[]}
+   ]},
    '/api/gen/x/shoot/list':{projects:[]},'/api/gen/upload':{ok:true,url:'/demo/ideogram-cat.jpg',name:'Кот.jpg',path:'test.jpg'},'/api/gen/gallery':[], '/api/projects':[], '/api/gen/schema':schema,'/api/gen/x/ready/solutions':recipes
   })[path]||{list:[],items:[],files:[]}});
   const fp=path==='/'?'web/index.html':'web'+path;
@@ -33,6 +40,14 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  await click('.starters button:first-child');
  assert(await p.locator('#input').inputValue());
  await click('#nav-toggle');assert(!await p.isVisible('#sidebar'));await click('#nav-toggle');
+ await click('#model-tag');await click('#mm-download');
+ await p.waitForSelector('.gx-model-card');
+ assert.equal(await p.locator('.gx-model-card').count(),1);
+ await p.getByRole('button',{name:'Функции',exact:true}).click();
+ await p.locator('.gx-model-card').filter({hasText:'Голосовой ввод'}).waitFor();
+ await p.getByRole('button',{name:'Агент',exact:true}).last().click();
+ await p.getByRole('button',{name:'✓ Выбрать в агенте',exact:true}).click();
+ await p.waitForFunction(()=>document.querySelector('#model-tag').textContent.includes('Qwen3-4B'));
  await click('[data-mode=gen]');
  await p.waitForSelector('.sol-cards button');
  await p.waitForSelector('.example-image');
@@ -54,6 +69,22 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  assert.equal(await p.innerText('#studio-title'),tab);
  assert(!/Cannot read|is not defined/.test(await p.innerText('#gen-form')));
  if(tab==='Редактор фото') assert(await p.isDisabled('#edit-undo'));
+ if(tab==='Шаблоны'){
+   const cards=p.locator('.gx-cv-works article');
+   await cards.first().waitFor();
+   assert.equal(await cards.count(),3);
+   assert.equal(await p.locator('a[href*="syntx"]').count(),0);
+   await cards.first().hover();
+   assert(await cards.first().locator('.btn-gen').isVisible());
+   await shot('trends');
+   await p.getByText('С промптом',{exact:true}).click();
+   assert.equal(await cards.count(),2);
+   await p.getByText('Аниме и мультфильмы',{exact:true}).click();
+   assert.equal(await cards.count(),1);
+   await cards.first().locator('.gx-template-preview').click();
+   await p.locator('.gx-cv-detail-media').waitFor();
+   await p.keyboard.press('Escape');
+ }
  if(tab==='Съёмка') await p.waitForSelector('.sh-block');
  console.log('OK',tab);
  }
@@ -126,7 +157,8 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  const next = ()=>click('.tut-btns .btn-gen');
  const action = label=>p.locator('#gen-form button').filter({hasText:label}).first().click();
  await click('#studio-learn');
- assert.equal(await p.locator('.tut-lesson').count(),13);
+ const lessonCount=await p.locator('.tut-lesson').count();
+ assert(lessonCount>=14);
  await shot('lessons');
  await learn('Готовые решения');await click('.sol-cards button:first-child');
  await next(); await next();
@@ -197,8 +229,45 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  await learn('Пакетный режим');await action('Пакетный режим');await next();
  await p.waitForSelector('#gx-batch-source.tut-focus');
  await click('.tut-head .tut-link');
+ await learn('Как писать промпт');
+ const practice=p.locator('#practice-draft'), answer=practice.locator('textarea');
+ const beforePractice=await p.evaluate(()=>Gen.S.prompt);
+ await next();await answer.fill('Красивый кот');await next();
+ assert.match(await p.innerText('.tut-tip'),/примету/);
+ await answer.fill('Полосатый кот');await next();
+ await answer.fill('дремлет у окна');await next();
+ await answer.fill('свет справа');await next();
+ const cat='Полосатый кот, дремлет у окна, свет справа';
+ assert.equal(await practice.locator('output').innerText(),cat);
+ await click('.tut-btns button:text("Назад")');
+ assert.equal(await answer.inputValue(),'свет справа');await next();
+ const generateSample=async prompt=>{
+   const request=p.waitForRequest('**/api/gen/run');
+   await practice.locator('.btn-gen').click();
+   const data=(await request).postDataJSON();
+   assert.equal(data.prompt,prompt);assert.equal(data.seed,421);
+   assert(!data.topic && !data.magic && data.count===1);
+   await practice.locator('.practice-result').waitFor();
+ };
+ await generateSample(cat);await next();
+ await practice.locator('.chip').first().click();await next();
+ assert.match(await p.innerText('.tut-tip'),/время суток/);
+ await practice.locator('.chip').nth(1).click();await next();
+ await answer.fill('Ночь и полдень на городской улице');await next();
+ assert.match(await p.innerText('.tut-tip'),/разный свет/);
+ await practice.locator('.chip').click();await next();
+ assert.match(await p.innerText('.tut-tip'),/своим/);
+ const city='Синий велосипед на пустой улице, в лужах отражаются фонари';
+ await answer.fill(city);await next();await generateSample(city);await next();
+ assert.deepEqual(await practice.locator('output').allTextContents(),[cat,city]);
+ assert.equal(await practice.locator('.practice-result').count(),2);
+ assert.equal(await p.evaluate(()=>Gen.S.prompt),beforePractice);
+ p.once('dialog',d=>d.accept());
+ await practice.locator('.chip').last().click();
+ assert.equal(await area.inputValue(),city);
+ await click('#studio-learn');
  // Обойти каждый урок без обязательного запуска тяжёлых операций.
- for(let i=0;i<13;i++){
+ for(let i=0;i<lessonCount;i++){
    await p.locator('.tut-lesson').nth(i).click();
    for(let j=0;j<10 && await p.isVisible('.tut-step');j++){
      const target=await p.evaluate(()=>Gen.S.tutor && document.querySelector('.tut-focus')?.id);
@@ -212,7 +281,7 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  }
  await click('.tut-x');
  assert(!await p.isVisible('#gen-tutor'));
- console.log('OK: 13 уроков, проверка шагов, обмен JSON, съёмка и пакетный режим');
+ console.log('OK:',lessonCount,'уроков, два промпта, проверка шагов, обмен JSON, съёмка и пакетный режим');
  for(const width of [1024,800,640]){
  await p.setViewportSize({width,height:720});
  await click('#nav-toggle');await click('.gen-tab[title="По описанию"]');
@@ -227,6 +296,26 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  assert(await p.isVisible('#input'));
  await click('[data-mode=gen]');
  }
+ // На узком экране без моделей упражнение по-прежнему доступно.
+ await p.evaluate(()=>{for(const e of Gen.S.schema.engines)e.available=false});
+ await click('#studio-learn');await learn('Как писать промпт');await next();
+ for(let i=0;i<3;i++){
+   await practice.locator('.chip').first().click();
+   assert(await practice.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await next();
+ }
+ assert.equal(await practice.locator('.btn-gen').count(),0);
+ assert.match(await practice.innerText(),/без неё/);
+ await click('.tut-x');
+ assert.equal(await area.inputValue(),city);
+ await p.route('**/api/state', r=>r.fulfill({json:{model:'Local',features:{image:false,studio:true}}}));
+ await p.reload();
+ await click('[data-mode=gen]');
+ await p.setViewportSize({width:1366,height:800});
+ await click('.gen-tab[title="Коллаж"]');
+ await p.waitForSelector('#gb-photos');
+ await click('[data-mode=agent]');
+ await p.setViewportSize({width:640,height:720});
  await p.route('**/api/state', r=>r.fulfill({json:{model:'Local',features:{image:false}}}));
  await p.reload();
  await p.waitForSelector('#mode-switch',{state:'hidden'});

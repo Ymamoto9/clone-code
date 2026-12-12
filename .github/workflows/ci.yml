@@ -46,7 +46,7 @@ jobs:
         run: .venv/Scripts/python.exe -m unittest tests.test_civitai -v
 
       - name: Студия — пакеты, фильтры и расширения (без сети)
-        run: .venv/Scripts/python.exe -m unittest tests.test_gen_extensions -v
+        run: .venv/Scripts/python.exe -m unittest tests.test_gen_extensions tests.test_feedback tests.test_gen_addons tests.test_report_channel -v
 
       - name: Студия — графы, редактор и HTTP
         run: .venv/Scripts/python.exe tests/test_gen_mode.py

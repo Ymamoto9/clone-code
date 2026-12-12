@@ -16,6 +16,11 @@ PRIVATE_PRODUCT_VISION.md
 /PRIVATE_KIMI_TASK.md
 /PRIVATE_UI_REVIEW.md
 
+# Локальная входящая почта тестирования и закрытый ключ
+/.feedback-private/
+/feedback/
+/PRIVATE_*.md
+
 # Python
 .venv/
 __pycache__/

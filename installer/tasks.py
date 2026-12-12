@@ -99,7 +99,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _request(url, headers=None, method="GET", data=None):
-    return urllib.request.Request(url, headers=dict(UA, **(headers or {})), method=method, data=data)
+    fields = dict(UA, **(headers or {}))
+    auth = fields.pop("Authorization", "")
+    req = urllib.request.Request(url, headers=fields, method=method, data=data)
+    if auth and urllib.parse.urlsplit(url).hostname == urllib.parse.urlsplit(HF_ENDPOINT).hostname:
+        req.add_unredirected_header("Authorization", auth)
+    return req
 
 
 def _open(req, timeout, follow=True):
@@ -222,7 +227,7 @@ def _with_hf_mirror(sources, token):
     return out
 
 
-def _probe_retry(url, headers, name, log, cancel, attempts=4):
+def _probe_retry(url, headers, name, log, cancel, attempts=2):
     last = None
     for attempt in range(attempts):
         if cancel():
@@ -261,7 +266,14 @@ def download(sources, dest, token="", log=None, progress=None, cancel=None,
     for src in _with_hf_mirror(sources, token):
         url = src["url"]
         try:
-            info = _probe_retry(url, headers, name, log, cancel)
+            try:
+                info = _probe_retry(url, headers, name, log, cancel)
+            except NETWORK_ERRORS as e:
+                if isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code not in (408, 425, 429):
+                    raise
+                log("warn", "%s: служебная проверка недоступна — скачиваю напрямую и проверю файл после загрузки" % name)
+                info = {"url": url, "size": src.get("size") or 0, "sha256": src.get("sha256") or "",
+                        "gated": False, "status": 0}
             if info["gated"]:
                 repo = hf_repo(url)
                 if token:
@@ -292,7 +304,8 @@ def download(sources, dest, token="", log=None, progress=None, cancel=None,
             if os.path.isfile(part) and total and os.path.getsize(part) > total:
                 os.remove(part)
 
-            return _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, attempts), True
+            tries = min(3, attempts) if is_hf(url) and not token and HF_MIRROR.lower() not in ("", "off", "0", "none") else attempts
+            return _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, tries), True
         except (Cancelled, GatedError):
             raise
         except _SourceError as e:
@@ -323,8 +336,12 @@ def _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, att
                 if total and have >= total:
                     break
                 if attempt:                     # подписанная ссылка CDN могла протухнуть — берём свежую
-                    info = _probe_retry(src["url"], headers, name, log, cancel, attempts=2)
-                    url = info["url"] or url
+                    try:
+                        info = _probe_retry(src["url"], headers, name, log, cancel, attempts=2)
+                        url = info["url"] or src["url"]
+                    except NETWORK_ERRORS:
+                        # HEAD может быть заблокирован и после обрыва GET.
+                        url = src["url"]
                 hasher = hashlib.sha256()
                 if have:
                     if sha:
@@ -370,6 +387,8 @@ def _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, att
                 raise
             except (urllib.error.HTTPError, urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 have_now = os.path.getsize(part) if os.path.isfile(part) else 0
+                if attempt + 1 == attempts:
+                    raise _SourceError("%s: %s" % (name, str(e)[:160])) from e
                 wait = min(5 * (attempt + 1), 60)
                 log("warn", "%s: связь оборвалась (%s) — продолжаю с %s через %d с" % (name, str(e)[:100], fmt_gb(have_now), wait))
                 _sleep(wait, cancel)

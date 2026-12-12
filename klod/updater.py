@@ -14,10 +14,9 @@ import urllib.request
 import zipfile
 
 REPO = "Ymamoto9/clone-code"
-BRANCH = "main"
-RAW_VERSION = "https://raw.githubusercontent.com/%s/%s/installer/catalog.py" % (REPO, BRANCH)
-ZIP_URL = "https://codeload.github.com/%s/zip/refs/heads/%s" % (REPO, BRANCH)
-PAGE_URL = "https://github.com/%s/commits/%s" % (REPO, BRANCH)
+RELEASE = "https://api.github.com/repos/%s/releases/latest" % REPO
+ZIP_URL = "https://codeload.github.com/%s/zip/refs/tags/v" % REPO
+PAGE_URL = "https://github.com/%s/releases/latest" % REPO
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = threading.RLock()
 CACHE = {"at": 0.0, "data": None}
@@ -50,16 +49,21 @@ def _request(url, timeout=20):
 
 def check(force=False):
     with LOCK:
-        if not force and CACHE["data"] and time.time() - CACHE["at"] < 6 * 3600:
+        if not force and CACHE["data"] and time.time() - CACHE["at"] < (6 * 3600 if CACHE["data"].get("ok") else 60):
             return dict(CACHE["data"], update=progress())
     current = current_version()
     base = {"ok": True, "current": current, "latest": current, "available": False,
             "page": PAGE_URL, "checked_at": time.time(), "error": ""}
     try:
-        text = _request(RAW_VERSION).decode("utf-8")
-        m = re.search(r'^APP_VERSION\s*=\s*["\']([0-9][0-9A-Za-z.\-]*)["\']', text, re.M)
-        if not m:
-            raise ValueError("в catalog.py на GitHub нет APP_VERSION")
+        try:
+            release = json.loads(_request(RELEASE, timeout=8))
+        except (OSError, ValueError):
+            # Ограничение запросов API часто общее для нескольких абонентов.
+            with urllib.request.urlopen(PAGE_URL, timeout=10) as page:
+                release = {"tag_name": page.url.rsplit("/", 1)[-1]}
+        m = re.fullmatch(r"v(\d+\.\d+\.\d+)", release.get("tag_name", ""))
+        if not m or release.get("draft") or release.get("prerelease"):
+            raise ValueError("Нет опубликованной версии Clone Code")
         latest = m.group(1)
         base.update(latest=latest, available=_version_key(latest) > _version_key(current),
                     newer_local=_version_key(current) > _version_key(latest))
@@ -75,8 +79,8 @@ def progress():
         return dict(STATE)
 
 
-def _download():
-    req = urllib.request.Request(ZIP_URL, headers={"User-Agent": "CloneCode-updater"})
+def _download(version):
+    req = urllib.request.Request(ZIP_URL + version, headers={"User-Agent": "CloneCode-updater"})
     with urllib.request.urlopen(req, timeout=60) as r:
         total = int(r.headers.get("Content-Length") or 0)
         chunks, got = [], 0
@@ -166,7 +170,9 @@ def _start_update():
             info = check(force=True)
             if not info.get("available"):
                 raise ValueError("GitHub уже не содержит более новой версии")
-            source, _data = _download()
+            source, _data = _download(info["latest"])
+            if _version_text(os.path.join(source, "installer", "catalog.py")) != info["latest"]:
+                raise ValueError("Версия архива не совпадает с релизом")
             folder = tempfile.mkdtemp(prefix="clone-code-updater-")
             stamp = time.strftime("%Y%m%d-%H%M%S")
             backup = os.path.join(folder, "backup-" + stamp)
@@ -211,7 +217,7 @@ def start():
 def handle_get(h, path):
     if path != "/api/update/status":
         return None
-    return h._json(check())
+    return h._json(check(force=getattr(h, "path", "").endswith("?refresh=1")))
 
 
 def handle_post(h, path):

@@ -289,11 +289,11 @@ class GenExtensionsTest(unittest.TestCase):
         self.assertIn("UTF8Encoding", script)
 
         updater.CACHE.update(at=0, data=None)
-        with mock.patch.object(updater, "_request", return_value=b'APP_VERSION = "99.0.0"\n'):
+        with mock.patch.object(updater, "_request", return_value=b'{"tag_name":"v99.0.0"}\n'):
             info = updater.check(force=True)
         self.assertTrue(info["available"])
         self.assertEqual(info["latest"], "99.0.0")
-        with mock.patch.object(updater, "_request", return_value=b'APP_VERSION = "0.1.0"\n'):
+        with mock.patch.object(updater, "_request", return_value=b'{"tag_name":"v0.1.0"}\n'):
             older = updater.check(force=True)
         self.assertFalse(older["available"])
         self.assertTrue(older["newer_local"])

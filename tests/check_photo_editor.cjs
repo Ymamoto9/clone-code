@@ -8,6 +8,11 @@ import os,tempfile,threading,time
 from klod import webui, gen
 with tempfile.TemporaryDirectory() as root:
     from PIL import Image, ImageDraw
+    from klod import report_channel, config
+    from pathlib import Path
+    report_channel.inbox_path = lambda: Path(root) / "feedback"
+    report_channel.retry = lambda *a: None
+    config.CFG["feedback_dir"] = os.path.join(root, "feedback")
     os.mkdir(os.path.join(root, "shoot"))
     for i in range(3):
         frame = Image.new("RGB", (2400,1600), "#506090")
@@ -53,11 +58,21 @@ server.stdout.once("data", async message => {
         const sp = r.request().postDataJSON();
         runs.push(sp);
       }
-      return path.startsWith("/api/gen/") ? r.continue() : r.fulfill({json:path === "/api/sessions" ? [] : {}});
+      return (path.startsWith("/api/gen/") || path.startsWith("/api/feedback")) ? r.continue() : r.fulfill({json:path === "/api/sessions" ? [] : {}});
     });
     await p.goto("http://127.0.0.1:"+port);
     const click = text => p.getByText(text,{exact:true}).first().click();
     await p.locator("[data-mode=gen]").click();
+    await p.locator("#gen-feedback").click();
+    await p.locator("#feedback-text").fill("Тест обратной связи");
+    await p.locator("#feedback-file").setInputFiles("web/demo/ideogram-cat.jpg");
+    await p.locator("#feedback-preview img").waitFor();
+    await p.locator("#feedback-submit").click();
+    await p.locator("#feedback-status.ok").waitFor();
+    const dir=root+"/feedback/";
+    const data=JSON.parse(fs.readFileSync(dir+fs.readdirSync(dir).find(n=>n.endsWith(".json")),"utf8"));
+    assert(data.screenshot && data.delivery.status==="pending" && data.text==="Тест обратной связи");
+    await p.locator("#feedback-cancel").click();
     await p.locator('.gen-tab[title="Редактор фото"]').click();
     const drop = async (target,name,bad=false) => {
       const dt = await p.evaluateHandle(async ({name,bad}) => {
@@ -76,7 +91,28 @@ server.stdout.once("data", async message => {
     await drop("#gen-result","ideogram-cat.jpg");
     await ready("ideogram-cat.jpg");
     await mask.click();
+    await p.locator("#pd-apply").waitFor();
+    const emptyPaint = () => p.locator(".pd-paint").evaluate(c =>
+      !c.getContext("2d").getImageData(0,0,c.width,c.height).data.some(Boolean));
+    assert(await emptyPaint());
+    assert(await p.locator("#pd-save").isDisabled());
+    await p.keyboard.press("Escape");
+    assert(await emptyPaint());
+    const box = await mask.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await p.mouse.down();
+    await p.mouse.move(box.x+box.width/2+24,box.y+box.height/2,{steps:10});
+    assert(await emptyPaint());
+    await p.mouse.up();
+    await mask.click();
+    assert(await emptyPaint());
+    assert.equal(await p.locator("#pd-count").textContent(),"Мазков · 2");
+    await p.keyboard.press("Control+z");
+    assert.equal(await p.locator("#pd-count").textContent(),"Мазков · 1");
+    await p.keyboard.press("Control+y");
+    await p.keyboard.press("Enter");
     await p.locator("#pd-save:enabled").waitFor();
+    assert(!await emptyPaint());
     assert.equal(runs.length,0);
     await p.keyboard.press("Control+z");
     assert(await p.locator("#pd-save").isDisabled());
@@ -89,6 +125,12 @@ server.stdout.once("data", async message => {
     assert(runs[0].localHeal && runs[0].patch);
     await drop("#gen-result .r-body","urban-421.png");
     await ready("urban-421.png");
+    await p.locator('.pd-film button[title="ideogram-cat.jpg"]').click();
+    await ready("ideogram-cat.jpg");
+    assert.equal(await p.evaluate(()=>PhotoDesk.patch()),runs[0].patch);
+    await p.locator('.pd-film button[title="urban-421.png"]').click();
+    await ready("urban-421.png");
+    assert(await emptyPaint());
     await drop(".edit-mask-canvas","bad.png",true);
     await p.locator(".form-error").waitFor();
     await ready("urban-421.png");
@@ -100,6 +142,22 @@ server.stdout.once("data", async message => {
     });
     await p.locator(".pd-color").waitFor();
     await click("ИИ-правка");
+    const prompt = p.locator("#gb-ai textarea").first();
+    await prompt.fill("Убери у него руку у рта, добавь улыбку и очки");
+    await click("В карман");
+    assert.match(await prompt.inputValue(),/карман брюк, добавь улыбку и очки/);
+    assert(await p.locator(".pd-pose").isHidden());
+    await click("Проверенные сценарии Ideogram");
+    await click("Верхом на страусе");
+    assert(await p.locator("#gb-ai textarea").first().inputValue().then(v=>v.includes("ostrich")));
+    await click("Проверенные сценарии Ideogram");
+    await click("Улыбка и авиаторы");
+    await mask.click();
+    let warning = "";
+    p.once("dialog", async d=>{ warning=d.message(); await d.dismiss(); });
+    await click("Применить ИИ-правку");
+    assert.match(warning,/оба глаза/);
+    assert.equal(runs.length,1);
     await click("👗 Поменять одежду");
     await p.locator('[data-topic=people]').click();
     await click("Одежда и аксессуары");
@@ -117,6 +175,13 @@ server.stdout.once("data", async message => {
     await refine.click();
     await p.waitForFunction(() => document.querySelector(".pd-layer")?.width > 300 &&
       document.querySelector(".edit-mask-canvas")?.dataset.loading === "");
+    const fullLayer=p.locator(".pd-full-layer");
+    await p.getByText("Удерживай · весь слой ИИ").hover();
+    await p.mouse.down();
+    assert(await fullLayer.isVisible());
+    await p.mouse.up();
+    await fullLayer.waitFor({state:"hidden"});
+    assert.equal(runs.length,2);
     await mask.click({position:{x:50,y:50}});
     await click("Сохранить границы без ИИ");
     await refine.waitFor();

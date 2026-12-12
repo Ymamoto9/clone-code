@@ -21,6 +21,8 @@
   "image_checkpoint": "animagine-xl-4.0.safetensors",
   "telegram_token": "",
   "owner_id": 0,
+  "feedback_token": "",
+  "feedback_chat_id": 0,
   "workdir": "%USERPROFILE%\\CloneCode",
   "idle_kill_minutes": 90,
   "telegram_public": false,

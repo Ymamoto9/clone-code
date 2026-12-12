@@ -27,6 +27,8 @@ Endpoints:
   GET  /api/fs/list   — браузер папок: {p} -> диски/подпапки (для выбора рабочей папки проекта)
   POST /api/fs/mkdir  — создать папку {path, name}
   POST /api/stt       — голосовой ввод: сырые float32 PCM 16к mono -> {"text"} (faster-whisper ru)
+  GET  /api/feedback/status — состояние доставки отзывов и локальная папка отчётов
+  POST /api/feedback  — идея, отзыв или автоматический отчёт об ошибке
   /api/gen/...        — режим «Генерация» (klod.gen): status, schema, gallery, job, preview;
                         POST start|restart|run|stop|upload|open|delete (без агента и без больших LLM)
   /api/gen/x/...      — расширения студии (klod.genext): batch/ (пакетная обработка папки),
@@ -357,6 +359,20 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # тишина в консоль
         pass
 
+    def handle_one_request(self):
+        try:
+            return super().handle_one_request()
+        except (ConnectionError, BrokenPipeError):
+            raise
+        except Exception as exc:
+            from . import feedback
+            feedback.capture_exception("http:" + urllib.parse.urlparse(self.path).path, exc,
+                                       {"method": self.command})
+            try:
+                self._json({"ok": False, "msg": "Внутренняя ошибка. Отчёт сохранён."}, 500)
+            except Exception:
+                pass
+
     def _send(self, code, body=b"", ctype="text/html; charset=utf-8"):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -383,7 +399,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, f.read())
         elif path.startswith(("/vendor/", "/demo/")) or path in ("/style.css", "/workspace.css", "/app.js", "/gen.js", "/gen.css",
                                                                    "/gen_ext.js", "/gen_ext.css", "/gen_shoot.js", "/gen_shoot.css",
-                                                                   "/gen_editor.js", "/gen_editor.css", "/gen_topics.js", "/gen_topics.css"):
+                                                                   "/gen_editor.js", "/gen_editor.css", "/gen_topics.js", "/gen_topics.css",
+                                                                   "/feedback.js", "/feedback.css"):
             fp = os.path.normpath(os.path.join(WEB_DIR, path.lstrip("/")))
             if not fp.startswith(WEB_DIR) or not os.path.isfile(fp):
                 return self._send(404, b"not found")
@@ -409,6 +426,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/update/status":
             from . import updater
             return updater.handle_get(self, path)
+        elif path == "/api/feedback/status":
+            from . import feedback
+            self._json(feedback.status())
         elif path == "/api/state":
             with _state_lock:
                 busy = _state["busy"]
@@ -418,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
                 "busy": busy,
                 "last_outcome": _state.get("last_outcome"),
                 "todos": agent.todos.copy() if agent else [],
-                "model": os.path.basename(cfg("brain_model")).replace(".gguf", ""),
+                "model": os.path.basename(cfg("brain_model") or "").replace(".gguf", "") or "Скачать модель",
                 "model_mode": _state["model_mode"],
                 "model_modes": MODEL_MODES,
                 "autonomy": agent.autonomy if agent else cfg("autonomy", "never"),
@@ -433,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
                 "skills": tools.skills_list(),
                 "project": projects.active(),
                 "projects": projects.list(),
-                "features": features(),          # что установлено: без "image" переключатель «Генерация» скрыт
+                "features": {**features(), "studio": True},  # локальные инструменты не требуют ComfyUI
             })
         elif path == "/api/sessions":
             q = urllib.parse.parse_qs(parsed.query)
@@ -482,6 +502,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/update/start":
             from . import updater
             return updater.handle_post(self, self.path)
+        if self.path == "/api/feedback":
+            from . import feedback
+            return feedback.handle_post(self)
+        if self.path == "/api/feedback/open":
+            from . import feedback
+            try:
+                return self._json(feedback.open_reports())
+            except OSError as exc:
+                return self._json({"ok": False, "msg": "Не удалось открыть папку: %s" % exc}, 500)
         if self.path == "/api/send":
             try:
                 length = int(self.headers.get("Content-Length", 0))
@@ -540,6 +569,8 @@ class Handler(BaseHTTPRequestHandler):
                             put_sse({"type": "queue_run", "text": t})
                             ag.run_stream(t, on_event)
                 except Exception as e:
+                    from . import feedback
+                    feedback.capture_exception("agent", e)
                     result.update(outcome="error", text="Ошибка: %s" % e)
                     put_sse({"type": "status", "s": result["text"]})
                 finally:
@@ -888,6 +919,9 @@ def main():
     os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
                           "--use-fake-ui-for-media-stream")
     projects.ensure_dirs()
+    from . import feedback
+    feedback.install_exception_hooks()
+    feedback.start_retry_worker()
     init_model_mode()
     init_autonomy()
     cron_mod.start_scheduler(notify_fn=lambda ev: put_sse(ev))

@@ -625,6 +625,9 @@ async def main():
         faulthandler.enable(logf)   # C-краши под pythonw тоже попадут в лог
     # метка времени в логе: без неё по tg_bot.log не восстановить, КОГДА бот падал/поднимался
     print("=== [%s] запуск TG-бота (pid %d) ===" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
+    from . import feedback
+    feedback.install_exception_hooks()
+    feedback.start_retry_worker()
     token = cfg("telegram_token")
     if not token:
         print("Нет telegram_token в config.json! Создай бота у @BotFather и вставь токен.")

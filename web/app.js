@@ -246,6 +246,10 @@ document.addEventListener("keydown", e => {
 
 modelSearch.oninput = renderModelList;
 mmAdd.onclick = () => { mmView = "browse"; renderModelBrowse(); };
+document.getElementById("mm-download").onclick = () => {
+  toggleModelMenu(false);
+  if (window.GenExt) GenExt.openModels("agent");
+};
 mmManageBtn.onclick = () => {
   mmManage = !mmManage;
   mmManageBtn.classList.toggle("on", mmManage);
@@ -2050,10 +2054,10 @@ function updateMessage(info, manual) {
   const text = document.createElement("p");
   text.className = "update-text";
   text.textContent = info.error ? info.error : (info.available ? `Установлена версия ${current}. На GitHub доступна ${latest}.` :
-    (info.newer_local ? `Установлена версия ${current} — она новее ветки GitHub (${latest}). Обновление не требуется.` : `Установлена последняя версия ${current}.`));
+    (info.newer_local ? `Установлена версия ${current} — она новее релиза GitHub (${latest}). Обновление не требуется.` : `Установлена последняя версия ${current}.`));
   const detail = document.createElement("p");
   detail.className = "update-detail";
-  detail.textContent = "Обновление скачается из основной ветки GitHub. Настройки, модели, работы и config.json сохранятся. Перед заменой программа создаст резервную копию своих файлов.";
+  detail.textContent = "Обновление скачается из опубликованного релиза GitHub. Сохраните работу перед перезапуском. Настройки, модели, работы и config.json сохранятся. Перед заменой программа создаст резервную копию своих файлов.";
   const status = document.createElement("div");
   status.className = "update-status";
   const actions = document.createElement("div");
@@ -2106,7 +2110,7 @@ function updateMessage(info, manual) {
 }
 async function checkUpdates(manual = false) {
   try {
-    const d = await (await fetch("/api/update/status")).json();
+    const d = await (await fetch("/api/update/status" + (manual ? "?refresh=1" : ""))).json();
     updateLastInfo = d; updateMessage(d, manual);
   } catch (e) {
     if (manual) updateMessage({ current: "?", latest: "?", error: "Нет связи с Clone Code: " + e.message, page: "https://github.com/Ymamoto9/clone-code" }, true);
@@ -2124,7 +2128,8 @@ async function init() {
     modelPill.title = st.model + " — локально, без цензуры";
     shortModelName = short.split("-")[0];
     customModels = st.custom_models || [];
-    if (st.features && !st.features.image) {          // установщик собирал без генерации — переключателя нет
+    if (st.features?.studio && st.features.agent === false) uiMode = "gen";
+    if (st.features && !st.features.image && !st.features.studio) {
       const ms = document.getElementById("mode-switch");
       if (ms) ms.style.display = "none";
       uiMode = "agent";

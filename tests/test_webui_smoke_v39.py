@@ -17,6 +17,8 @@ import klod.config as config
 TMP = tempfile.mkdtemp(prefix="klod_smoke_")
 config.ROOT = TMP
 config.CFG = dict(config.CFG)
+config.CFG.update(workdir=os.path.join(TMP, "data"), feedback_dir=os.path.join(TMP, "data", "feedback"), telegram_token="", feedback_token="",
+                  owner_id=0, feedback_chat_id=0, telegram_proxy="")
 
 CODE = os.path.join(TMP, "code")
 DATA = os.path.join(TMP, "data")
@@ -78,6 +80,7 @@ import urllib.error
 st, body = req("/api/state")
 d = json.loads(body)
 check("state: 200", st == 200)
+check("state: локальная студия доступна отдельно от генерации", d["features"].get("studio") is True)
 check("state: autonomy в ответе", d.get("autonomy") in ("always_ask", "ask_needed", "never"), d.get("autonomy"))
 check("state: autonomy_modes (3 режима)", len(d.get("autonomy_modes", {})) == 3)
 check("state: queued в ответе", d.get("queued") == 0)
@@ -98,6 +101,23 @@ check("workspace: стили и значок доступны", "/workspace.css"
 check("index: пилюля автономности на месте", "autonomy-tag" in html and "autonomy-menu" in html)
 check("index: модалка стиринга на месте", "steer-modal" in html and "steer-now" in html)
 check("index: проводник для проекта (np-pick)", "np-pick" in html and "np-list" not in html)
+check("feedback: кнопки и форма в разметке", all(s in html for s in
+      ("btn-feedback", "gen-feedback", "feedback-modal", "feedback.js", "feedback.css")))
+check("feedback: статические файлы доступны", b"CloneFeedback" in req("/feedback.js")[1] and
+      b"feedback-kinds" in req("/feedback.css")[1])
+
+st, body = req("/api/feedback", {"kind": "idea", "text": "Проверка обратной связи",
+                                 "context": {"mode": "agent"}})
+d = json.loads(body)
+check("feedback POST: идея сохранена", st == 200 and d.get("ok") is True and d.get("delivery") == "local", body[:300])
+feedback_files = os.listdir(os.path.join(DATA, "feedback")) if d.get("id") else []
+check("feedback POST: JSON появился во временной папке", (d.get("id", "") + ".json") in feedback_files)
+st, body = req("/api/feedback/status")
+d = json.loads(body)
+check("feedback status: локальный режим без сети", st == 200 and d.get("ok") and not d.get("configured") and
+      d.get("report_dir") == os.path.join(DATA, "feedback"), body[:300])
+st, body = req("/api/feedback", {"kind": "idea", "text": "   "})
+check("feedback POST: пустой отзыв отклонён", st == 400 and not json.loads(body).get("ok"), st)
 
 js = req("/app.js")[1].decode()
 check("app.js: вызовы steer/queue/autonomy/pick", all(s in js for s in
@@ -114,4 +134,5 @@ check("реальный config.json не изменился", REAL_CFG_MD5_0 == 
 print()
 print("ИТОГ: %d проверок, %d провалено" % (len(ok), ok.count(False)))
 sys.stdout.flush()
+shutil.rmtree(TMP, ignore_errors=True)
 os._exit(int(not all(ok)))

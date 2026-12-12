@@ -99,3 +99,31 @@ class PhotoEditorTests(unittest.TestCase):
         self.assertEqual(genimg.load(new["files"][0]["path"]).getpixel((100, 160)), (255, 0, 0))
         with self.assertRaises(gen.GenError):
             gen.validate(dict(spec, refine="unavailable"))
+
+    def test_local_crop_at_edge_and_full_resolution_composite(self):
+        original = Image.new("RGB", (1700, 1000), "silver")
+        original.save(self.src)
+        mask = Image.new("L", original.size)
+        ImageDraw.Draw(mask).rectangle((1590, 300, 1699, 399), fill=255)
+        generated = self.root / "tile.png"
+        self.raw.save(generated)
+        job = gen.new_job("edit", "crop")
+        with patch.object(gen, "engine_by_id", return_value=dict(family="ideogram", available=True, caps=["edit"])), \
+                patch.object(gen, "ensure_comfy"), patch.object(gen, "free_llm"), patch.object(gen, "_unload_other_family"), \
+                patch.object(gen, "_comfy_input", return_value=str(self.root)), \
+                patch.object(gen, "submit_and_wait", return_value=([], None)), \
+                patch.object(gen, "_collect", return_value=[dict(path=str(generated))]):
+            gen.run_edit(job, dict(self.spec, mask=encode(mask)))
+        self.assertEqual(job["spec"]["edit_crop"], [1316, 158, 1700, 542])
+        staged = self.root / ("klod_" + job["id"] + "_1.png")
+        self.assertEqual(genimg.load(staged).size, (960, 960))
+        result = genimg.load(generated)
+        self.assertEqual(result.size, original.size)
+        self.assertEqual(result.getpixel((1650, 350)), (255, 0, 0))
+        delta = ImageChops.difference(original, result)
+        delta.paste((0, 0, 0), mask=mask)
+        self.assertIsNone(delta.getbbox())
+        with Image.open(io.BytesIO(gen._edit_layer(job["id"])[2])) as full:
+            self.assertEqual(full.size, original.size)
+            self.assertEqual(full.getpixel((1400, 350)), (255, 0, 0))
+            self.assertEqual(full.getpixel((100, 350)), original.getpixel((100, 350)))

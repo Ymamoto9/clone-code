@@ -775,6 +775,9 @@ def _start_job(j, fn, *args):
                 j["state"] = "error"
                 j["error"] = "%s: %s" % (type(e).__name__, e)
                 j["text"] = "Ошибка"
+            if j["state"] == "error":
+                from . import feedback
+                feedback.report_job("studio", e)
         finally:
             j["elapsed"] = round(time.time() - j["t0"], 1)
             j["done_at"] = time.time()
@@ -1194,12 +1197,16 @@ def _safe_photo(p):
     raise GenError("Фото не найдено: загрузи его заново.")
 
 
-def _stage(j, path, idx, max_mp, round_to=32):
+def _stage(j, path, idx, max_mp, round_to=32, *, crop=None):
     """Копия фото для ComfyUI (в папку input): EXIF-поворот, не больше max_mp, стороны кратны round_to."""
     try:
         im = genimg.load(path)
     except Exception:
         raise GenError("Не удалось открыть фото — нужен JPG, PNG или WEBP.")
+    if crop:
+        im = im.crop(crop)
+        if max(im.size) < 960:
+            im = im.resize(tuple(round(d * 960 / max(im.size)) for d in im.size), Image.LANCZOS)
     im = genimg.limit(im, max_mp)
     if round_to:
         w, h = im.size
@@ -1250,6 +1257,19 @@ def _stage_mask(j, mask, image_name):
     return fn
 
 
+def _edit_crop(size, mask):
+    """Оставляем вокруг выделения контекст, включая край кадра."""
+    w, h = size
+    x0, y0, x1, y1 = mask.getbbox()
+    side = max(384, 2 * max(x1 - x0, y1 - y0))
+    if side >= max(size):
+        return None
+    width, height = min(w, side), min(h, side)
+    x = max(0, min(w - width, (x0 + x1 - width) // 2))
+    y = max(0, min(h - height, (y0 + y1 - height) // 2))
+    return x, y, x + width, y + height
+
+
 def _edit_instruction(prompt, mask, reference):
     """Дать модели ориентир. Точную границу задаёт компоновка на оригинале."""
     parts = [prompt]
@@ -1260,7 +1280,8 @@ def _edit_instruction(prompt, mask, reference):
         where = ("left" if x < .33 else "right" if x > .67 else "center")
         level = ("upper" if y < .33 else "lower" if y > .67 else "middle")
         parts.append("Edit only the subject detail in the %s %s of the first image. "
-                     "Keep exact alignment, scale, framing and pose." % (level, where))
+                     "Preserve identity, age, framing, scale and all unrelated details. "
+                     "Keep unchanged features aligned." % (level, where))
     if reference:
         parts.append("Use the second image as an appearance reference for the requested change only.")
     return " ".join(parts)
@@ -1401,14 +1422,23 @@ def run_edit(j, s):
     _unload_other_family(eng["family"])
     out_dir = _out_dir()
     j["text"] = "Готовлю фото и маску…" if mask is not None else "Готовлю фото…"
+    crop = None
     if ideogram:
-        names = [_stage(j, photos[0], 1, 1.3)] + [_stage(j, p, i + 2, 1.0) for i, p in enumerate(photos[1:4])]
-        prompt = _edit_instruction(prompt, mask, len(names) > 1)
+        if mask is not None and s.get("focusEdit", True):
+            size = genimg.load(photos[0]).size
+            mask = mask.resize(size, Image.Resampling.NEAREST)
+            if not mask.getbbox():
+                raise GenError("Выдели область крупнее.")
+            crop = _edit_crop(size, mask)
+            if crop:
+                saved_spec["edit_crop"] = list(crop)
+        names = [_stage(j, photos[0], 1, 1.3, crop=crop)] + [_stage(j, p, i + 2, 1.0) for i, p in enumerate(photos[1:4])]
+        prompt = _edit_instruction(prompt, mask.crop(crop) if crop else mask, len(names) > 1)
         saved_spec["effective_prompt"] = prompt
         magic = bool(s.get("magic", False)) and bool(eng.get("magic"))
         keep = max(3.0, min(40.0, float(s.get("keep") or 15.0)))
         g, labels, sn, ss = graph_ideogram_edit(prompt, names, magic, seed, "klod_gen/%s_1" % j["id"], keep,
-                                                masked=mask is not None)
+                                                masked=mask is not None or bool(s.get("recompose")))
         load_nodes = IDEO_LOAD_NODES
     else:
         name = _stage(j, photos[0], 1, 1.1)
@@ -1424,9 +1454,17 @@ def run_edit(j, s):
         load_nodes = ["3"]
     files, _cap = submit_and_wait(g, j, labels, sn, ss, load_nodes=load_nodes)
     got = _collect(j, files, out_dir, 1)
+    if not got:
+        raise GenError("Модель не вернула изображение. Проверь папку результатов ComfyUI.")
     for item in got:
         if not item.get("path", "").lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
             continue
+        if crop:
+            full = genimg.load(photos[0])
+            tile = genimg.load(item["path"])
+            full.paste(tile.resize((crop[2] - crop[0], crop[3] - crop[1]), Image.LANCZOS), crop)
+            full.info.clear()
+            full.save(item["path"], "PNG")
         if mask is not None:
             with open(item["path"], "rb") as layer:
                 data = layer.read()
@@ -1560,7 +1598,7 @@ def validate(spec):
                         "video": "Нужен стартовый кадр — картинка, которую оживим."}[kind])
     if kind == "edit" and not spec.get("localHeal") and not spec.get("mask") and (
             spec.get("maskRequired") or spec.get("mask_used") or prompt.lower().startswith("поменяй одежду на")):
-        raise GenError("Сначала выдели область правки. Лицо, волосы и руки оставь за пределами выделения.")
+        raise GenError("Сначала выдели всю область правки, включая место для новых деталей.")
     if kind == "collage" and not photos:
         raise GenError("Добавь хотя бы одно фото.")
     for p in photos:

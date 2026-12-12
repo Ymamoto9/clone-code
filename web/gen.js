@@ -230,6 +230,7 @@ const Gen = (() => {
     const f = $("gen-form"); f.innerHTML = "";
     $("gen-view").classList.toggle("photo-mode", S.tab === "edit" && !window.GenExt?._state.batchOpen);
     $("gen-view").classList.toggle("shoot-mode", S.tab === "shoot");
+    $("gen-view").classList.toggle("library-mode", S.tab === "templates" && !window.GenExt?._state.batchOpen);
     if (S.tab === "shoot") { GenShoot.form(f); reapplyFocus(); return; }
     if (S.formError) f.append(h("div", { class: "form-error" }, S.formError));
     const strip = h("div", { class: "schema" });
@@ -244,6 +245,12 @@ const Gen = (() => {
     let n = 0;
     const next = () => ++n;
     if (S.tab === "solutions") { formSolutions(f, next); reapplyFocus(); return; }
+    if (S.tab === "t2i" && S.tutor?.practice) {
+      strip.remove();
+      f.append(blockEngine(next(), "t2i"), practiceBlock(S.tutor, next), blockSize(next()));
+      reapplyFocus();
+      return;
+    }
     if (S.tab === "t2i") formT2i(f, next);
     else if (S.tab === "edit") formEdit(f, next);
     else if (S.tab === "collage") formCollage(f, next);
@@ -257,8 +264,8 @@ const Gen = (() => {
     const L = LESSONS[S.tutor.lesson];
     if (window.GenExt?._state.batchOpen && L?.tab && !L.batch) return showLessons();
     const st = L && L.steps[S.tutor.step];
-    if (!st || !st.focus) return;
-    const e = $(st.focus);
+    if (!st) return;
+    const e = $(st.focus || (S.tutor.practice ? "practice-draft" : ""));
     if (e) e.classList.add("tut-focus");
   }
   function focusBlock(id) {
@@ -418,6 +425,7 @@ const Gen = (() => {
   }
   function selectMaskTool(id) {
     if (PhotoDesk.busy()) return;
+    if (PhotoDesk.pending() && id !== "heal") return;
     S.maskTool = id;
     S.panel = PhotoDesk.local() ? "retouch" : "ai";
     if (S.panel === "retouch" && S.refine) { S.refine = null; renderResult(); }
@@ -431,7 +439,7 @@ const Gen = (() => {
     document.querySelectorAll("[data-mask-tool]").forEach(b => b.classList.toggle("on", b.dataset.maskTool === id));
   }
   function toolHint() {
-    if (S.maskTool === "heal") return "Восстановление без ИИ · веди по мелкому дефекту. Образец подбирается рядом.";
+    if (S.maskTool === "heal") return "Закрась дефект одним или несколькими мазками. Enter — восстановить, Esc — сбросить.";
     if (S.maskTool === "clone") return "Штамп без ИИ · Alt + клик по образцу, затем рисуй по месту замены.";
     if (S.maskTool === "wand") return "Нажимай на ткань, чтобы добавить смежные оттенки. Ластиком убери лишнее.";
     return S.maskUsed ? "Изменится только красная область. Проверь границы перед запуском." : "Закрась место правки. Без выделения модель может изменить весь кадр.";
@@ -475,7 +483,7 @@ const Gen = (() => {
       old.src = url;
     }
     const status = h("div", { class: "note edit-mask-status" });
-    const layer = S.refine ? new Image() : null;
+    const layer = S.refine ? h("img",{class:"pd-full-layer",hidden:true,alt:"Слой модели до применения маски"}) : null;
     const result = layer ? h("canvas", {class:"pd-layer"}) : null;
     function showLayer() {
       if (!layer?.naturalWidth || !canvas.width) return;
@@ -486,8 +494,9 @@ const Gen = (() => {
       c.drawImage(canvas,0,0,result.width,result.height);
     }
     if (layer) {
-      canvas.before(result);
+      canvas.before(result,layer);
       layer.onload = showLayer;
+      layer.onerror = () => { status.textContent="Слой больше недоступен. Вернись к новой ИИ-правке."; };
       layer.src = "/api/gen/edit-layer?id=" + encodeURIComponent(S.refine);
     }
     function syncStatus() {
@@ -571,6 +580,10 @@ const Gen = (() => {
       h("div", { class: "row edit-mask-size" }, h("label", null, "Размер кисти [ ]"), range, size,
         h("button", { class: "btn-sm", type: "button", onclick: clearMask }, "Очистить маску")),
       h("div", { class:"pd-work" }, tools, viewport),
+      h("div", { class:"pd-confirm", hidden:true },
+        h("span", { id:"pd-count" }),
+        h("button", { class:"r-btn", type:"button", onclick:()=>PhotoDesk.apply(true) }, "Сбросить · Esc"),
+        h("button", { class:"r-btn", id:"pd-apply", type:"button", onclick:()=>PhotoDesk.apply(false) }, "✓ Восстановить · Enter")),
       h("div", { class: "row edit-preview-actions" },
         h("button", { class: "btn-sm", type: "button", onclick: () => openImageViewer(p.url, p.name) }, "🔍 Рассмотреть исходник"),
         h("button", { class: "btn-sm", type: "button", onclick: () => { S.photos = []; S.refine = S.reference = S.editMask = null; S.maskUsed = false; S.localHeal = false; resetEditHistory(); renderForm(); renderResult(); } }, "✕ Другое фото"),
@@ -863,7 +876,7 @@ const Gen = (() => {
   function formEdit(f, next) {
     $("gen-view").dataset.photoPanel = S.panel;
     const changePanel = panel => {
-      if (PhotoDesk.busy()) return;
+      if (PhotoDesk.busy() || PhotoDesk.pending()) return;
       if (panel !== "ai" && S.refine) { S.refine = null; renderResult(); }
       if (S.view || S.job) { S.view = S.job = null; renderResult(); }
       if (panel === "retouch" || panel === "ai") selectMaskTool(panel === "retouch" ? "heal" : "brush");
@@ -875,8 +888,8 @@ const Gen = (() => {
     const command = (label, fn, on = false) => h("button", { type:"button", class:"chip" + (on ? " on" : ""), onclick:fn }, label);
     f.append(h("div", { class:"pd-tabs" }, [["retouch","Ретушь"],["color","Цвет"],["crop","Кадр"],["ai","ИИ-правка"]]
       .map(([id,label]) => command(label, () => changePanel(id), S.panel === id))));
-    if (S.panel === "retouch" || PhotoDesk.patch() || S.tutor) {
-      const save = h("button", { type:"button", class:"btn-gen", id:"pd-save", disabled:!PhotoDesk.patch() || PhotoDesk.busy(),
+    if (S.panel === "retouch" || PhotoDesk.hasPatch() || S.tutor) {
+      const save = h("button", { type:"button", class:"btn-gen", id:"pd-save", disabled:!PhotoDesk.hasPatch() || PhotoDesk.busy(),
         onclick:() => run({ kind:"edit", localHeal:true, patch:PhotoDesk.patch(), photos:[S.photos[0].path],
           adult:S.adult, prompt:"Ретушь кистью без ИИ" }) }, "Сохранить копию");
       const before = command("Удерживай для сравнения", () => {});
@@ -885,7 +898,7 @@ const Gen = (() => {
       f.append(block("pd-local", next(), "", "Ретушь без ИИ", "", [
         h("div", { class:"chips" }, command("Восстановление", () => selectMaskTool("heal"), S.maskTool === "heal"),
           command("Штамп", () => selectMaskTool("clone"), S.maskTool === "clone")),
-        h("div", { class:"note" }, "Кисть берёт текстуру рядом с мазком. Для штампа задай образец через Alt + клик. Увеличь фото для мелких деталей."),
+        h("div", { class:"note" }, "J · Закрась дефект, проверь выделение и нажми Enter. Для штампа S задай образец через Alt + клик."),
         before, save, h("small", {class:"note"}, "После сохранения нажми «Править дальше», чтобы продолжить на копии.")]));
     }
     if (S.panel === "retouch" && !S.tutor) return;
@@ -940,6 +953,8 @@ const Gen = (() => {
     if (S.panel === "crop" && !S.tutor) return;
     if (S.refine) {
       f.append(block("pd-refine", next(), "", "Уточнить границы", "", [
+        PhotoDesk.peekButton(),
+        h("div",{class:"note"},"Если на полном слое деталь целая, открой её кистью. Если и там есть дефект, измени запрос и запусти новую правку."),
         h("div", {class:"note"}, "Кисть открывает больше готового слоя, ластик возвращает оригинал. Модель повторно не запускается."),
         command("Новая ИИ-правка", () => { S.refine = null; renderForm(); renderResult(); })]),
         actionsBlock("Сохранить границы без ИИ"));
@@ -952,22 +967,42 @@ const Gen = (() => {
     for (const [name, prompt, type] of (S.adult ? EDIT_PRESETS_ADULT : EDIT_PRESETS)) {
       recipes.append(command(name, () => {
         delete S.topics.edit;
-        S.prompt = prompt; S.maskRequired = type === "clothes"; S.magicEdit = false;
+        S.prompt = prompt; S.maskRequired = type === "clothes"; S.magicEdit = false; S.recompose=false;
         if (S.maskRequired) { S.editMask = null; S.maskUsed = false; renderResult(); }
         selectMaskTool(S.maskRequired ? "wand" : "brush");
       }));
     }
+    const examples = h("details", {class:"pd-examples"}, h("summary",null,"Проверенные сценарии Ideogram"));
+    for (const [label,prompt,hint,masked] of PhotoDesk.examples) {
+      examples.append(command(label, () => {
+        if (!masked && S.maskUsed) {
+          S.formError="Этот сценарий меняет композицию. Нажми «Весь кадр», чтобы снять выделение, затем выбери сценарий.";
+          renderForm(); $("gen-form").scrollTop=0; return;
+        }
+        delete S.topics.edit;
+        S.formError=""; S.prompt=prompt; S.maskRequired=masked; S.recompose=!masked;
+        S.focusEdit=true; S.magicEdit=false; S.seed="421"; S.reference=null;
+        selectMaskTool("brush");
+      },S.prompt===prompt),h("div",{class:"note"},hint));
+    }
+    const example = PhotoDesk.examples.find(([,prompt])=>prompt===S.prompt);
     const options = h("div", {class:"pd-ai"}, h("div",{class:"chips"},
       command("Заменить", () => { S.maskRequired = true; selectMaskTool("brush"); }, S.maskRequired),
       command("Удалить с ИИ", () => { S.maskRequired = true; S.magicEdit = false;
         delete S.topics.edit;
         S.prompt = "Удали объект в выделенной области. Продолжи естественную текстуру фона без новых предметов."; selectMaskTool("brush"); }),
-      command("Весь кадр", () => { S.maskRequired = false; S.maskUsed = false; S.editMask = null; renderResult(); renderForm(); })),
-      h("div", {class:"note"}, S.maskRequired ? "Выдели объект. Только красная область войдёт в результат. Не выделяй глаза, волосы, руки и соседние предметы." :
-        "Без выделения измениться может всё фото. Для точной правки используй кисть или выбор по цвету."), recipes, GenTopics.panel(S,h,area,eng()?.family), area);
+      command("Весь кадр", () => { S.formError=""; S.maskRequired = false; S.maskUsed = false; S.editMask = null; renderResult(); renderForm(); })),
+      eng()?.family==="ideogram" && !S.refine ? examples : null,
+      example ? h("div",{class:"note"},example[2]) : null,
+      h("div", {class:"note"}, "Выдели место для всей правки с запасом. Для очков — оба глаза и дужки. При смене позы — старое и новое положение руки до кончиков пальцев. За границей маски фото останется прежним."),
+      recipes, GenTopics.panel(S,h,area,eng()?.family), area, PhotoDesk.poseHint(area));
     if (S.maskTool === "wand") options.append(h("label", {class:"note"}, "Допуск цвета",
       h("input",{type:"range",min:10,max:145,value:S.tolerance,oninput:e=>{ S.tolerance = +e.target.value; }})));
     if (eng()?.family === "ideogram") {
+      options.append(h("label", {class:"note"}, h("input",{type:"checkbox",checked:S.focusEdit !== false,
+        onchange:e=>{S.focusEdit=e.target.checked;}}), " Увеличивать область выделения для ИИ"),
+        h("label",{class:"note"},h("input",{type:"checkbox",checked:S.recompose,
+          onchange:e=>{S.recompose=e.target.checked;}}), " Свободная композиция без маски · для смены позы и крупных объектов. Может изменить весь кадр."));
       const ref = h("input", { type:"file", hidden:true, accept:"image/png,image/jpeg,image/webp", onchange:() => uploadPhoto(ref.files,true) });
       options.append(ref, S.reference ? h("div", { class:"chips" }, h("img", { width:52, src:S.reference.url, alt:"Образец" }),
         command("Убрать образец", () => { S.reference = null; renderForm(); })) : command("＋ Фото-образец", () => ref.click()));
@@ -1047,6 +1082,7 @@ const Gen = (() => {
     const e = eng() || {};
     if (S.tab === "t2i") Object.assign(base, { ratio: S.ratio, mp: S.mp == null ? (e.default_mp || 1) : S.mp, count: S.count, negative: S.negative, magic: S.magic, steps: S.steps || null, cfg: S.cfg || null });
     if (S.tab === "edit") Object.assign(base, { magic: S.magicEdit, keep: S.keep, denoise: S.denoise, negative: S.negative, steps: S.steps || null,
+      focusEdit:S.focusEdit !== false, recompose:!!S.recompose && !S.maskUsed,
       mask: S.maskUsed && S.editMask ? S.editMask : null, maskRequired:S.maskRequired || S.maskUsed || /^поменяй одежду на/i.test(base.prompt), localHeal: S.localHeal });
     if (S.tab === "t2i" || S.tab === "edit") {
       const {prompt, topic, maskRequired} = GenTopics.compile(S,e.family);
@@ -1062,12 +1098,17 @@ const Gen = (() => {
   async function run(specObj) {
     if (S.job && (S.job.state === "queued" || S.job.state === "running")) return null;
     let sp = specObj || spec();
-    if (S.tab === "edit" && !sp.localHeal && PhotoDesk.patch()) {
+    if (S.tab === "edit" && PhotoDesk.pending()) return null;
+    if (S.tab === "edit" && !sp.localHeal && PhotoDesk.hasPatch()) {
       S.formError = "Сначала сохрани ретушь и нажми «Править дальше» на копии.";
       selectMaskTool("heal"); return null;
     }
     if (sp.kind === "edit" && !sp.localHeal && sp.maskRequired && !sp.mask) {
       S.formError = "Выдели место правки на фото кистью или по цвету."; renderForm(); $("gen-form").scrollTop = 0; return null;
+    }
+    if (S.tab === "edit" && sp.kind === "edit" && sp.mask && !sp.refine && !sp.localHeal) {
+      const warning = PhotoDesk.maskWarning(sp.prompt);
+      if (warning && !window.confirm(warning + "\n\nПродолжить с текущим выделением? Отмена вернёт к маске.")) return null;
     }
     const historyBefore = S.tab === "edit" && ["edit", "color"].includes(sp.kind) ? editSnapshot() : null;
     let r;
@@ -1116,6 +1157,12 @@ const Gen = (() => {
     renderJobUpdate();
     if (wasActive && !["queued", "running"].includes(j.state)) {
       endJobPoll();
+      const d = S.tutor?.practice;
+      if (d?.pending?.id === j.id) {
+        if (j.state === "done" && j.files?.length)
+          d.results[d.pending.key] = { prompt: d.pending.prompt, file: j.files[0] };
+        d.pending = null;
+      }
       renderResult(); loadGallery(); renderForm();
       if (S.tutor) renderTutor();
     }
@@ -1172,7 +1219,14 @@ const Gen = (() => {
       S.panel === "ai" && maskHistory && (redo ? maskHistory.canRedo() : maskHistory.canUndo());
     if (undoBtn) undoBtn.disabled = active || !(history(false) || editUndo.length || resultVisible && resultHasBefore());
     if (redoBtn) redoBtn.disabled = active || !(history(true) || editRedo.length);
-    if ($("pd-save")) $("pd-save").disabled = active || !PhotoDesk.patch();
+    const pending = window.PhotoDesk?.pending();
+    if ($("pd-save")) $("pd-save").disabled = active || !PhotoDesk.hasPatch() || !!pending;
+    const confirm = document.querySelector(".pd-confirm");
+    if (confirm) {
+      confirm.hidden = !pending;
+      $("pd-count").textContent = "Мазков · " + (pending || 0);
+      document.querySelectorAll(".pd-tabs button,.pd-rail button,#pd-local .chip").forEach(b=>b.disabled=!!pending || active);
+    }
     const label = $("edit-zoom-value");
     if (label) label.textContent = workspaceZoom ? Math.round(workspaceZoom.getZoom() * 100) + "%" : "—";
     for (const id of ["edit-zoom-out", "edit-zoom-in", "edit-zoom-fit", "edit-zoom-100"]) {
@@ -1198,7 +1252,7 @@ const Gen = (() => {
       const empty = h("div", { class: "edit-empty", id: "gb-photos" },
         h("div", { class: "edit-empty-title" }, h("span", { class: "big" }, "🖼"), h("b", null, "Фото и область обработки")),
         drop, input,
-        h("div", { class: "note" }, "После загрузки здесь появятся большой исходник, кисть и маска. Настройки и запуск останутся слева."));
+        h("div", { class: "note" }, "После загрузки выбери J для ретуши или B для выделения под ИИ-правку."));
       if (S.hints) empty.append(h("div", { class: "note edit-photo-hint" }, "Один снимок за раз. Лучше всего подходят фото с хорошим светом и лицом крупно. Очень большие файлы программа сама уменьшит до ~1,3 Мп. Не стоит брать размытый снимок — ретушь не вернёт резкость."));
       body.append(empty);
       foot.append(h("div", { class: "r-status" }, h("span", { class: "dot", style: "background:var(--muted-2);animation:none" }), h("span", { class: "t" }, "Добавь фото в рабочую область")));
@@ -1518,6 +1572,8 @@ const Gen = (() => {
       }
       if (modelName) facts.push("Модель: " + modelName);
       if (savedSpec.seed != null) facts.push("Зерно: " + savedSpec.seed);
+      if (savedSpec.mask_used) facts.push(savedSpec.edit_crop ? "Маска · увеличенный участок" : "Маска · весь кадр для модели");
+      else if (savedSpec.recompose && model==="ideogram") facts.push("Свободная композиция");
       if (savedSpec.ratio) facts.push("Пропорции: " + savedSpec.ratio);
       if (savedSpec.steps) facts.push("Шаги: " + savedSpec.steps);
       if (facts.length) info.append(h("div", { class: "r-prompt-meta" }, facts.join(" · ")));
@@ -1532,7 +1588,7 @@ const Gen = (() => {
     S.tab = tab; S.job = null; S.view = null; S.photos = [{ path: f.path, url: f.url, name: f.name }]; S.prompt = ""; S.activeFile = 0;
     delete S.topics[tab];
     S.editMask = null; S.maskUsed = false; S.localHeal = false;
-    if (tab === "edit") { S.magicEdit = false; S.reference = null; }
+    if (tab === "edit") { S.magicEdit = false; S.reference = null; S.focusEdit=true; S.recompose=false; }
     renderTabs(); renderForm(); renderResult();
     setTimeout(() => focusBlock(tab === "video" ? "gb-motion" : "gb-ai"), 100);
   }
@@ -1559,6 +1615,7 @@ const Gen = (() => {
     if (sp.steps != null) S.steps = String(sp.steps);
     if (sp.cfg != null) S.cfg = String(sp.cfg);
     if (sp.keep != null) S.keep = sp.keep;
+    if (sp.kind === "edit") { S.focusEdit=sp.focusEdit !== false; S.recompose=!!sp.recompose; }
     if (sp.denoise != null) S.denoise = sp.denoise;
     if (S.tab === "edit") {
       S.localHeal = false;
@@ -1615,12 +1672,155 @@ const Gen = (() => {
     if (!state.ready) return "Открой съёмку и дождись конца обработки. Если разбор на паузе, нажми «Продолжить».";
     return test(state) ? null : msg;
   };
+  // Черновики практикума живут только до выхода из урока.
+  const promptLesson = {
+    tab: "t2i", title: "Как писать промпт", sub: "Практика вдвоём · кот у окна и город после дождя",
+    steps: [
+      { focus: "gb-engine", title: "Что такое промпт", html: "Это описание будущего кадра. Вместе соберём первый запрос, затем ты исправишь второй. Выбери модель или тренируйся без неё. Для Ideogram подойдут фразы по-русски, для Animagine попробуй короткие английские теги." },
+      { title: "1 · Кто в кадре", html: "«Красивый кот, шедевр, лучшее качество» почти ничего не говорит о внешности. Назови героя и одну видимую особенность. Какая у кота шерсть?",
+        field: "hero", label: "Герой и примета", samples: [["Рыжий кот с белыми лапами", "ginger cat, white paws"], ["Пушистый серый кот", "fluffy grey cat"]],
+        hint: "Добавь видимую примету, например цвет шерсти или полоски." },
+      { title: "1 · Что происходит", html: "Теперь дай герою занятие и место. Вместо «уютная атмосфера» покажи, из чего она складывается. Что делает кот у окна?",
+        field: "scene", label: "Действие и место", samples: [["спит на пледе у окна", "sleeping on a blanket, window"], ["смотрит на дождь с подоконника", "sitting on windowsill, watching rain"]],
+        hint: "Соедини действие с местом. Например, «дремлет на подоконнике»." },
+      { title: "1 · Как падает свет", html: "«Хорошее освещение» можно понять по-разному. Укажи источник или направление. Выбери один вариант и представь, где окажутся тени.",
+        field: "light", label: "Свет", samples: [["мягкий утренний свет слева", "soft morning light from the left"], ["тёплый свет настольной лампы", "warm desk lamp light"]],
+        hint: "Уточни, откуда идёт свет или какого он оттенка." },
+      { title: "1 · Проверь кадр", html: "Прочитай собранный промпт. Сможет ли другой человек представить кота, его занятие и свет? Если хочешь, создай кадр. Для сравнения вернись на шаг назад и поменяй только свет. Зерно останется тем же.", review: "cat" },
+      { title: "2 · Найди противоречие", html: "Второй пример — город после дождя. Для одного кадра выбери согласованное описание. Какой вариант даст более ясную задачу?",
+        quiz: true },
+      { title: "2 · Напиши свой вариант", html: "Замени «красивый город, без людей» видимой сценой. Что на переднем плане? Где это происходит? Что отражается в лужах? Начни самостоятельно или возьми подсказку и измени одну деталь.",
+        field: "city", label: "Твой городской пейзаж", samples: [["Красный трамвай на пустой улице после дождя, в лужах отражаются огни витрин", "red tram, empty street after rain, shop lights reflected in puddles"]],
+        hint: "Добавь предмет, место и источник света. Например, фонари могут отражаться на мокрой мостовой." },
+      { title: "2 · Проверь замысел", html: "Попробуй создать кадр и сверь его со своим описанием. Что получилось точно? Если фон отвлекает, вернись и уточни план. Меняй по одной детали, чтобы понять её влияние.", review: "city" },
+      { title: "Два твоих промпта", html: "Сравни черновики с исходными фразами. Рабочая памятка — герой, действие, место, свет, план. Выбирай только важные детали. Забери нужный текст в «По описанию» до выхода из урока." },
+    ],
+  };
+
+  function practiceText(d, key) {
+    return key === "city" ? d.city.trim() : [d.hero, d.scene, d.light]
+      .map(v => v.trim().replace(/[.,;]+$/, "")).filter(Boolean).join(", ");
+  }
+
+  function practiceHint(st, d) {
+    if (st.quiz) return d.choice === 1 ? null : "Выбери одно время суток и один план для этого кадра.";
+    if (!st.field) return null;
+    const value = d[st.field].trim().toLowerCase();
+    const words = value.match(/[\p{L}\d]+/gu) || [];
+    if (!words.length) return "Попробуй написать свой ответ или нажми на пример под полем.";
+    if (value.split(/[,!.]+/).every(part => /^(красивый кот|красивый город|красиво|хорошее освещение|уютная атмосфера|шедевр|лучшее качество|masterpiece|best quality)?$/.test(part.trim())))
+      return "Пока есть только общая оценка. " + st.hint;
+    if (st.field === "city") {
+      if (/ноч[ьи]|ночн|night/.test(value) && /полден|полдня|\bnoon\b|midday/.test(value))
+        return "Ночь и полдень задают разный свет. Оставь одно время суток.";
+      if (/крупн[а-яё]* план|close.up/u.test(value) && /панорам|panorama/.test(value))
+        return "Оставь один план. Для улицы целиком подойдёт панорама.";
+      if (st.samples[0].some(example => value === example.toLowerCase()))
+        return "Теперь сделай пример своим. Замени трамвай велосипедом или выбери другой цвет.";
+    }
+    return new Set(words).size < (st.field === "city" ? 5 : 2) ? st.hint : null;
+  }
+
+  function practiceBlock(t, next) {
+    const d = t.practice, st = promptLesson.steps[t.step];
+    const box = h("div", { class: "prompt-practice" });
+    const tags = eng()?.family === "sdxl";
+    const note = text => h("div", { class: "note" }, text);
+    const chip = (label, fn) => h("button", { class: "chip", type: "button", onclick: fn }, label);
+    const resetHint = () => {
+      const tip = $("gen-tutor").querySelector(".tut-tip");
+      if (tip) { tip.textContent = ""; tip.className = ""; }
+    };
+    const weak = key => key === "cat" ? "Красивый кот, шедевр" : "Красивый город, без людей";
+    if (st.field) {
+      const key = st.field === "city" ? "city" : "cat";
+      const preview = h("output");
+      const update = value => {
+        d[st.field] = value;
+        preview.textContent = practiceText(d, key) || "Здесь появится твой текст";
+        resetHint();
+      };
+      const area = textArea(() => d[st.field], update, st.hint, false);
+      area.setAttribute("aria-label", st.label);
+      area.rows = key === "cat" ? 2 : 3;
+      preview.textContent = practiceText(d, key) || "Здесь появится твой текст";
+      box.append(note("Было · " + weak(key)), h("strong", null, st.label), area,
+        h("div", { class: "chips" }, st.samples.map(pair => {
+          const sample = pair[tags ? 1 : 0];
+          return chip(sample, () => { area.value = sample; update(sample); area.focus(); });
+        })), note("Получается"), preview);
+    } else if (st.quiz) {
+      const feedback = h("div", { role: "status" });
+      const answers = [
+        ["Крупный план фонаря, панорама всего города, полдень и глубокая ночь", "Здесь спорят два масштаба и два времени суток. Выбери один план и одно время."],
+        ["Вечерняя улица после дождя, отражения фонарей в лужах, общий план", "Да. Время, источник света и план помогают представить одну сцену."],
+        ["Город, очень красиво, шедевр, суперкачество, 8K", "Оценки качества не подскажут, что показать. Дай зрителю конкретный ориентир."],
+      ];
+      const select = i => {
+        d.choice = i;
+        box.querySelectorAll("button").forEach((b, n) => b.setAttribute("aria-pressed", String(n === i)));
+        feedback.textContent = answers[i][1];
+        resetHint();
+      };
+      box.append(...answers.map(([label], i) => chip(label, () => select(i))), feedback);
+      if (d.choice != null) select(d.choice);
+    } else if (t.step === 0) {
+      box.append(note("Слишком общо"), h("output", null, "Сделай красиво, как в кино"),
+        note("С видимыми деталями"), h("output", null, "Велосипед у синей двери, длинные тени от вечернего солнца, общий план"),
+        note("Тренировка не изменит твою тему и текст. Генерация запускается только по кнопке. Черновики доступны до выхода из урока."));
+    } else {
+      for (const key of st.review ? [st.review] : ["cat", "city"]) {
+        const value = practiceText(d, key);
+        box.append(note("Было · " + weak(key)), h("output", null, value || "Пример пропущен"));
+        if (!value) continue;
+        const result = d.results[key];
+        if (result) {
+          box.append(note("Создано по запросу · " + result.prompt),
+            h("button", { type: "button", class: "practice-result", title: "Рассмотреть результат",
+              onclick: () => openImageViewer(result.file.url, result.prompt) },
+              h("img", { src: result.file.url, alt: result.prompt })));
+        }
+        if (!st.review) {
+          box.append(chip("Перенести в «По описанию»", () => {
+            if ((S.prompt || S.topics.t2i) && !confirm("Заменить текущий текст и убрать выбранную тему?")) return;
+            delete S.topics.t2i;
+            S.prompt = value;
+            closeTutor();
+            focusBlock("gb-prompt");
+          }));
+        } else if (!eng()?.available) {
+          box.append(note("Для генерации выбери установленную модель. Урок можно продолжить без неё."));
+        } else {
+          const go = h("button", { type: "button", class: "btn-gen",
+            disabled: d.starting || ["queued", "running"].includes(S.job?.state),
+            onclick: async () => {
+              if (d.starting) return;
+              go.disabled = d.starting = true;
+              const request = spec();
+              delete request.topic;
+              Object.assign(request, { prompt: value, count: 1, seed: 421, magic: false, negative: "" });
+              try {
+                const id = await run(request);
+                if (id) d.pending = { key, id, prompt: value };
+              } finally {
+                d.starting = false;
+                if (S.tutor === t) renderTutor();
+              }
+            } }, "Создать один кадр");
+          box.append(note("Зерно 421 · без темы, негативного промпта и автодополнения. Модель и размер из формы."), go);
+        }
+      }
+    }
+    return block("practice-draft", next(), "✎", "Практикум", "Шаг " + (t.step + 1), box);
+  }
+
   const LESSONS = [
     { title: "Знакомство со студией", sub: "Режимы, разделы и холст", steps: [
       { focus: "mode-switch", title: "Агент и Студия", html: "В «Агенте» обсуждай задачи проекта. В «Студии» создавай изображения и обрабатывай снимки. Переключатель в шапке возвращает к текущей работе." },
       { focus: "nav-toggle", title: "Освободи место", html: "Кнопка меню или <b>Ctrl+B</b> показывает и скрывает разделы слева. Для первого опыта открой урок «Готовые решения», для папки фотографий выбери «Съёмка»." },
       { focus: "preview-toggle", title: "Рассмотри детали", html: "«Развернуть холст» временно скрывает настройки и урок. Нажми ту же кнопку ещё раз, чтобы вернуться. В любой момент можно открыть список уроков." },
     ] },
+    promptLesson,
     { tab: "solutions", title: "Готовые решения", sub: "От примера до своего кадра", steps: [
       { focus: "sol-example", title: "Сравни примеры", html: "Переключай карточки «Кадр из боевика» и «Городское аниме». Пока фото не добавлено, нажми «До» и «После» на холсте. Это готовая демонстрация." },
       { focus: "gen-form", title: "Выбери исходник", html: "Для боевика добавь фото или нажми «Взять кота из примера». Сила задаёт степень изменения. В аниме можно выбрать «По описанию» и перейти к деталям без фото.",
@@ -1695,7 +1895,7 @@ const Gen = (() => {
     { tab: "t2i", title: "Картинка по описанию", sub: "Модель, описание и размер", steps: [
       { title: "По описанию", html: "Выбери модель и тему. В «Людях» попробуй позу «В шаге» и мягкий свет. Раскрой «Запрос перед запуском», чтобы увидеть итоговое описание. В режиме «Без темы» можно написать всё самостоятельно." },
       { focus: "gb-engine", title: "Выбери модель", html: "Для реалистичной фотографии подойдёт Ideogram. Для аниме попробуй Animagine и короткие английские теги.", check: () => eng()?.available ? null : "Выбери установленную модель или пропусти шаг." },
-      { focus: "gb-prompt", title: "Опиши картинку", html: "Опиши героя, действие, место и свет. Вставь пример или напиши свой текст. Попробуй поменять время суток.", apply: ["Вставить пример", () => { S.prompt = eng()?.family === "sdxl" ? "city park, evening light, blooming trees, sunset" : "Городской парк вечером, цветущие деревья в мягком свете заката."; renderForm(); }], check: () => { const p = GenTopics.compile(S,eng()?.family).prompt; if (p.length < 20) return "Слишком коротко. Добавь: кто? что делает? где? какой свет?"; if (/(^|[^а-яёa-z])(без|не надо|некрасив)/i.test(p)) return "Отрицания («без…») модель понимает плохо — напиши, что ДОЛЖНО быть на картинке."; return null; } },
+      { focus: "gb-prompt", title: "Опиши картинку", html: "Опиши героя, действие, место и свет. Вставь пример или напиши свой текст. Попробуй поменять время суток. Если «без людей» не сработало, попробуй «пустая улица».", apply: ["Вставить пример", () => { S.prompt = eng()?.family === "sdxl" ? "city park, evening light, blooming trees, sunset" : "Городской парк вечером, цветущие деревья в мягком свете заката."; renderForm(); }], check: () => { const p = GenTopics.compile(S,eng()?.family).prompt; if (p.length < 20) return "Слишком коротко. Добавь: кто? что делает? где? какой свет?"; return null; } },
       { focus: "gb-size", title: "Размер и варианты", html: "Выбери вертикальный формат 2:3 и два варианта для сравнения.", apply: ["Поставить портрет 2:3 и 2 варианта", () => { S.ratio = "2:3"; S.count = 2; S.mp = null; renderForm(); }], check: () => (S.ratio === "2:3" && S.count >= 2) ? null : "В блоке «Размер» выбери пропорцию «2:3 Портрет» и поставь 2 варианта." },
       { focus: "gen-result", title: "Запусти генерацию", wait: true, html: "Нажми «Сгенерировать». Первый запуск может занять больше времени из-за загрузки модели.", apply: ["Сгенерировать", () => run()], check: () => jobCheck("Сгенерировать") },
       { focus: "gen-result", title: "Выбери вариант", html: "Переключи варианты под изображением. Скачай лучший или выбери «Править дальше». Все сохранённые результаты ищи в «Мои работы»." },
@@ -1710,7 +1910,7 @@ const Gen = (() => {
       { title: "Коллаж готов", html: `<p>Скачай файл кнопкой «⬇ Скачать» или открой папку — и отнеси в печать. Таким же способом делаются страницы на любой праздник: день рождения, Новый год, окончание школы.</p>` },
     ] },
     { tab: "edit", title: "Обработка фото как у фотографа", sub: "Цветокоррекция, ретушь и стиль — по шагам", steps: [
-      { title: "Редактор фото", html: "Для цвета и кадрирования модель не нужна. Для генеративной ретуши потребуется установленная модель. Ctrl+Z отменяет последнее действие, Ctrl+Y возвращает его." },
+      { title: "Редактор фото", html: "Для ретуши без модели нажми J, закрась дефект и подтверди через Enter. Esc сбрасывает выделение. Ctrl+Z отменяет действие, Ctrl+Y возвращает его. Для изменения позы нужна модель. Выдели старое и новое положение руки и опиши, куда её переместить." },
       { focus: "gen-result", title: "Загрузи фото", html: "Перетащи файл прямо на холст, даже поверх готового результата. К предыдущим снимкам можно вернуться через нижнюю ленту.", check: () => S.photos.length ? null : "Перетащи фото на холст." },
       { focus: "pd-local", title: "Ретушь без ИИ", html: "Кисть J подбирает соседнюю текстуру. Для штампа S зажми Alt и щёлкни по образцу, затем закрась дефект. Если сделал правки, нажми «Сохранить копию» и «Править дальше»." },
       { focus: "gb-quick", title: "Авто-коррекция", wait: true, html: `<p>Нажми <b>✨ Авто</b> — программа выровняет баланс белого и вытянет свет. Справа появится сравнение «до/после»: потяни ползунок по картинке.</p>`, apply: ["✨ Авто", () => { const p = S.schema.color_presets.find(x => x.id === "auto"); runColorPreset(p); }], check: () => jobCheck("✨ Авто", "color") },
@@ -1743,12 +1943,14 @@ const Gen = (() => {
       switchTab(L.tab);
     }
     S.tutor = { lesson: i, step: 0 };
+    if (L === promptLesson) S.tutor.practice = { hero: "", scene: "", light: "", city: "", results: {} };
     renderTutor();
   }
   function renderTutor() {
     const panel = $("gen-tutor"), toggle = $("studio-learn"), t = S.tutor;
     if (!panel || !toggle) return;
     clearFocus();
+    if (t?.practice || $("practice-draft")) renderForm();
     panel.replaceChildren();
     panel.scrollTop = 0;
     toggle.classList.toggle("on", !!t);
@@ -1774,6 +1976,7 @@ const Gen = (() => {
       return;
     }
     const st = L.steps[t.step];
+    const exercise = t.practice && (st.field || st.quiz);
     if (!st.wait) t.waitStep = null;
     if (st.wait && t.waitStep !== t.step) {
       t.waitStep = t.step;
@@ -1787,7 +1990,7 @@ const Gen = (() => {
       renderTutor();
     };
     const next = () => {
-      const msg = st.check?.();
+      const msg = exercise ? practiceHint(st, t.practice) : st.check?.();
       if (!msg) return advance();
       tip.className = "tut-tip";
       tip.textContent = msg;
@@ -1797,9 +2000,10 @@ const Gen = (() => {
       h("div", { class: "tut-btns" },
         t.step > 0 && button("Назад", () => { t.step--; renderTutor(); }),
         st.apply && button(st.apply[0], () => { tip.replaceChildren(); tip.className = ""; st.apply[1](); }, "btn-tutor", running || !S.schema),
-        button(st.wait && running ? "Жду результат…" : t.step === L.steps.length - 1 ? "К урокам" : "Дальше →", next, "btn-gen", st.wait && running),
-        st.check && button("Пропустить шаг", advance)), tip);
-    const target = $(st.focus);
+        t.practice && running && button("Стоп", () => stopJob()),
+        button((st.wait || t.practice) && running ? "Жду результат…" : t.step === L.steps.length - 1 ? "К урокам" : "Дальше →", next, "btn-gen", (st.wait || !!t.practice) && running),
+        (st.check || exercise) && button("Пропустить шаг", advance)), tip);
+    const target = $(st.focus || (t.practice ? "practice-draft" : ""));
     if (target) {
       target.classList.add("tut-focus");
       if (target.id === "gen-form") target.scrollTop = 0;
@@ -1906,6 +2110,9 @@ const Gen = (() => {
       return;
     }
     if (mod || e.altKey) return;
+    if (PhotoDesk.pending() && ["Enter","Escape"].includes(e.key)) {
+      e.preventDefault(); PhotoDesk.apply(e.key === "Escape"); return;
+    }
     if (e.code === "Space") { e.preventDefault(); spacePan = true; document.body.classList.add("space-pan"); return; }
     const tool = { KeyJ:"heal", KeyS:"clone", KeyB:"brush", KeyW:"wand", KeyR:"rect", KeyE:"erase" }[e.code];
     if (tool && !PhotoDesk.busy()) { e.preventDefault(); selectMaskTool(tool); }

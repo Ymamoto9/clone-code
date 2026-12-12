@@ -9,6 +9,7 @@
 Повторный запуск безопасен: всё уже скачанное пропускается по размеру, недокачанное
 продолжается с места обрыва (.part).
 """
+import hashlib
 import json
 import os
 import shutil
@@ -82,6 +83,9 @@ class Installer:
         self.skipped = 0
         self.files_done = 0
         self.started = time.time()
+        self.stage = ""
+        self.current_item = ""
+        self.last_network_code = ""
         self.python_exe = ""
         self.warnings = list(plan.get("notes") or [])
 
@@ -93,6 +97,8 @@ class Installer:
         self._cancel = True
 
     def log(self, level, text):
+        if level == "warn" and "10054" in str(text):
+            self.last_network_code = "WinError 10054"
         self.ui.log(level, text)
 
     def progress(self, done, total, speed, checking=False):
@@ -104,6 +110,7 @@ class Installer:
         for n, st in enumerate(steps, 1):
             if self.cancel():
                 raise tasks.Cancelled()
+            self.stage, self.current_item = st["id"], ""
             self.ui.step(st["title"], n, len(steps))
             getattr(self, "step_" + st["id"])(st)
         if self.cancel():
@@ -126,6 +133,7 @@ class Installer:
         for iid in ids:
             if self.cancel():
                 raise tasks.Cancelled()
+            self.current_item = iid
             it = self.plan["items"][iid]
             self.ui.item(it["title"], it["size"])
             if tasks.marker_exists(it):
@@ -240,6 +248,7 @@ class Installer:
         self.fetch_items(st["items"])
         comfy_py = os.path.join(self.plan["comfy_dir"], "python_embeded", "python.exe")
         for iid in st["items"]:
+            self.current_item = iid
             it = self.plan["items"][iid]
             if not it.get("pip_requirements"):
                 continue
@@ -257,17 +266,25 @@ class Installer:
         inst = p["install_dir"]
         f = tasks.shell_folders()
         ico = os.path.join(inst, "icon.ico")
+        # Проводник кэширует значок по пути даже после замены содержимого.
+        if (self.o["shortcuts_desktop"] or self.o["shortcuts_startmenu"]) and os.path.isfile(ico):
+            with open(ico, "rb") as src:
+                digest = hashlib.sha256(src.read()).hexdigest()[:12]
+            versioned = os.path.join(inst, "CloneCode-" + digest + ".ico")
+            if not os.path.isfile(versioned):
+                shutil.copyfile(ico, versioned)
+            ico = versioned
         pyw = os.path.join(inst, ".venv", "Scripts", "pythonw.exe")
         klod = os.path.join(inst, "klod.py")
         tg = "telegram" in p["features"]
         made = []
         if self.o["shortcuts_desktop"]:
             lnk = os.path.join(f["desktop"], "Clone Code.lnk")
-            tasks.make_shortcut(lnk, pyw, '"%s" app' % klod, inst, ico, "Clone Code — локальный ИИ-агент")
+            tasks.make_shortcut(lnk, pyw, '"%s" app' % klod, inst, ico, "Clone Code — локальный агент и творческая студия")
             made.append(lnk)
         if self.o["shortcuts_startmenu"]:
             lnk = os.path.join(f["programs"], "Clone Code.lnk")
-            tasks.make_shortcut(lnk, pyw, '"%s" app' % klod, inst, ico, "Clone Code — локальный ИИ-агент")
+            tasks.make_shortcut(lnk, pyw, '"%s" app' % klod, inst, ico, "Clone Code — локальный агент и творческая студия")
             made.append(lnk)
             if tg:
                 lnk = os.path.join(f["programs"], "Clone Code Telegram.lnk")

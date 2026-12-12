@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Собрать установщик в один exe:  python installer/build_installer.py [--version 4.3.1]
+"""Собрать установщик в один exe:  python installer/build_installer.py [--version 4.4.0]
 
 Что делает:
   1. payload/ — чистая копия файлов приложения (только отслеживаемые git файлы по списку из core.py),
@@ -96,10 +96,9 @@ def main():
     py = os.path.join(venv, "Scripts", "python.exe")
     if not os.path.isfile(py):
         sh([uv, "venv", "--python", BUILD_PYTHON, venv])
-    sh([uv, "pip", "install", "--python", py, PYINSTALLER])
+    sh([uv, "pip", "install", "--python", py, PYINSTALLER, "cryptography==46.0.5"])
     name = "CloneCode-Setup-%s-x64" % version
-    for d in ("build", "dist"):
-        shutil.rmtree(os.path.join(HERE, d), ignore_errors=True)
+    # Предыдущие сборки сохраняем для сравнения и отката.
     sep = ";" if os.name == "nt" else ":"
     cmd = [py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
            "--name", name, "--icon", os.path.join(REPO, "icon.ico"),

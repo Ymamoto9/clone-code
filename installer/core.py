@@ -24,7 +24,7 @@ GB = 1024 ** 3
 FEATURES = [
     {"id": "agent", "icon": "🤖", "name": "Агент — чат, код, файлы, память, проекты"},
     {"id": "vision", "icon": "👁", "name": "Зрение"},
-    {"id": "image", "icon": "🎨", "name": "Картинки и правка фото"},
+    {"id": "image", "icon": "🎨", "name": "Студия — генерация и обработка фото"},
     {"id": "video", "icon": "🎬", "name": "Видео по кадру"},
     {"id": "voice", "icon": "🎤", "name": "Голосовой ввод"},
     {"id": "telegram", "icon": "✈️", "name": "Telegram-бот"},
@@ -236,10 +236,10 @@ SETUPS = [
      "desc": "Qwen3-4B для заметок, простых файловых задач и порядка на ПК. Работает на процессоре.",
      "models": {"qwen3_4b"}, "features": {"voice"}},
     {"id": "mainstream", "name": "Массовый ПК · 16/6–8", "req": "16 ГБ ОЗУ · 6–8 ГБ VRAM",
-     "desc": "Чат, зрение и SDXL-картинки. Большой мозг и видео в этот набор не входят.",
+     "desc": "Чат, зрение и Animagine. Готовые решения, редактор, съёмка и обучение входят; большой мозг и видео не скачиваются.",
      "models": {"qwen3_4b", "vlm_3b", "animagine"}, "features": {"voice"}},
     {"id": "creator", "name": "Творчество · 32/8–12", "req": "32 ГБ ОЗУ · 8–12 ГБ VRAM",
-     "desc": "Мозг 35B-A3B, зрение, фотореализм, ИИ-правка и Wan-видео. На 8 ГБ VRAM часть задач медленная.",
+     "desc": "Мозг 35B-A3B, зрение, Ideogram для готовых решений и ИИ-правки, Juggernaut и Wan-видео. На 8 ГБ VRAM часть задач медленная.",
      "models": {"qwen3_4b", "qwen36_35b", "vlm_3b", "juggernaut", "ideogram", "wan22_i2v"}, "features": {"voice"}},
     {"id": "studio", "name": "Студия · 64/16+", "req": "64 ГБ ОЗУ · 16+ ГБ VRAM",
      "desc": "Qwen4-35B, точное зрение, Ideogram, FLUX и видео для регулярной тяжёлой работы.",
@@ -353,15 +353,18 @@ def build_plan(opts, hwd):
     if unsupported:
         raise ValueError(unsupported)
     msel, feats, notes = normalize_selection({"models": opts.get("models"), "features": opts.get("features")}, hwd)
-    if not any(models.MODEL_BY_ID[x]["kind"] == "llm" for x in msel):
+    local = opts.get("local_only") is True
+    if local:
+        msel, feats, notes = set(), set(), []
+    if not local and not any(models.MODEL_BY_ID[x]["kind"] == "llm" for x in msel):
         raise ValueError(unsupported_reason(hwd) or "Ни одна языковая модель не помещается в память этого ПК.")
-    features = selection_features(msel, feats)
+    features = set() if local else selection_features(msel, feats)
     install_dir = normalize_dir("install_dir", opts["install_dir"])
     models_dir = normalize_dir("models_dir", opts["models_dir"])
     data_dir = normalize_dir("data_dir", opts["data_dir"])
     backend = hwd.get("llama_backend") or "cpu"
 
-    existing_comfy = (opts.get("comfy_dir") or "").strip().strip('"')
+    existing_comfy = "" if local else (opts.get("comfy_dir") or "").strip().strip('"')
     if existing_comfy:
         existing_comfy = os.path.normpath(existing_comfy)
         if not (os.path.isfile(os.path.join(existing_comfy, "ComfyUI", "main.py")) and
@@ -378,7 +381,7 @@ def build_plan(opts, hwd):
         return models.model(mid)["size"]
 
     brains = [x for x in llms if models.MODEL_BY_ID[x]["role"] == "brain"] or llms
-    brain_id = max(brains, key=sz)
+    brain_id = max(brains, key=sz, default=None)
     fasts = [x for x in llms if models.MODEL_BY_ID[x]["role"] == "fast" and x != brain_id]
     if "qwen3_4b" in fasts:                       # проверенный роутер — приоритет, если отмечен
         fast_id = "qwen3_4b"
@@ -387,7 +390,7 @@ def build_plan(opts, hwd):
     else:
         fast_id = brain_id if brain_id in fasts + [x for x in llms if x == brain_id] and models.MODEL_BY_ID[brain_id]["role"] == "fast" else None
     custom_ids = [x for x in llms if x not in (brain_id, fast_id)]
-    rt = runtime_params(brain_id, hwd, fast_id)
+    rt = runtime_params(brain_id or "qwen3_4b", hwd, fast_id)
 
     order = []          # id файлов в порядке установки
 
@@ -398,10 +401,11 @@ def build_plan(opts, hwd):
     add("uv")
     if "voice" in features and "telegram" in features:
         add("ffmpeg")
-    add("llama_" + backend)
-    if len(catalog.LLAMA_BACKENDS[backend]) > 1:
-        add("llama_" + backend + "-cudart")
-    for mid in [brain_id] + ([fast_id] if fast_id and fast_id != brain_id else []) + custom_ids:
+    if llms:
+        add("llama_" + backend)
+        if len(catalog.LLAMA_BACKENDS[backend]) > 1:
+            add("llama_" + backend + "-cudart")
+    for mid in ([brain_id] if brain_id else []) + ([fast_id] if fast_id and fast_id != brain_id else []) + custom_ids:
         for iid in models.MODEL_BY_ID[mid]["items"]:
             add(iid)
     for mid in vlms:
@@ -571,7 +575,7 @@ def make_config(plan):
     def first_path(mid):
         return items[models.MODEL_BY_ID[mid]["items"][0]]["final_path"]
 
-    brain = first_path(plan["brain"])
+    brain = first_path(plan["brain"]) if plan["brain"] else ""
     fast = first_path(plan["fast"]) if plan["fast"] else ""
     custom = {models.MODEL_BY_ID[mid]["name"]: first_path(mid) for mid in plan["custom"]}
     vlm = [x for x in plan["models"] if models.MODEL_BY_ID[x]["kind"] == "vlm"]
@@ -613,11 +617,12 @@ def make_config(plan):
         "comfy_dir": c,
         "comfy_start_timeout": 240,
         "gen_free_vram": True,
+        "civitai_api": "https://civitai.red",
         "telegram_proxy": "",
         "ffmpeg": (os.path.join(ff["dest_path"], "bin", "ffmpeg.exe") if ff else ""),
         "features": feats,
         "installed": {"version": catalog.APP_VERSION, "models": sorted(plan["models"]),
-                      "brain": models.MODEL_BY_ID[plan["brain"]]["name"],
+                      "brain": models.MODEL_BY_ID[plan["brain"]]["name"] if plan["brain"] else "",
                       "fast": models.MODEL_BY_ID[plan["fast"]]["name"] if plan["fast"] else "",
                       "llama_backend": plan["llama_backend"],
                       "date": __import__("time").strftime("%Y-%m-%d")},
@@ -627,9 +632,14 @@ def make_config(plan):
 def merge_config(existing, fresh):
     """Повторный запуск поверх старой установки: пути и функции — из нового плана,
     личные настройки (токены, проекты, режимы) — из существующего config.json."""
+    if not fresh.get("brain_model") and os.path.isfile(existing.get("brain_model") or ""):
+        # Обновление локальных инструментов не отключает уже настроенные модели.
+        out = dict(existing)
+        out["installed"] = dict(existing.get("installed") or {}, version=catalog.APP_VERSION)
+        return out
     out = dict(fresh)
     for k in ("telegram_token", "owner_id", "telegram_public", "telegram_proxy", "idle_kill_minutes",
-              "max_iterations", "projects", "active_project", "model_mode", "custom_models", "autonomy"):
+              "max_iterations", "projects", "active_project", "model_mode", "custom_models", "autonomy", "feedback_token", "feedback_chat_id"):
         if k in existing:
             out[k] = existing[k]
     return out
