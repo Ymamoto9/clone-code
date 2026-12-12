@@ -15,6 +15,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
+import urllib.error
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -363,9 +365,42 @@ class Plans(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "не потянет"):
             core.build_plan(opts(models={"lfm3_17b"}), pentium)
 
+    def test_drive_root_paths_get_subfolders(self):
+        plan = core.build_plan(opts(install_dir="D:\\", models_dir="D:/", data_dir="D:\\"), fake_hw())
+        expected = {"install_dir": os.path.join("D:\\", "CloneCode"),
+                    "models_dir": os.path.join("D:\\", "CloneCode", "models"),
+                    "data_dir": os.path.join("D:\\", "CloneCode", "data")}
+        for key, want in expected.items():
+            self.assertEqual(plan[key], want)
+            self.assertEqual(core.path_problems(key, "D:\\"), [])
+        custom = os.path.join("D:\\", "Apps", "CloneCode")
+        self.assertEqual(core.normalize_dir("install_dir", custom), custom)
+
+    def test_python_and_disk_check_follow_install_drive(self):
+        plan = core.build_plan(opts(install_dir="B:\\CloneCode", models_dir="B:\\CloneCode\\models",
+                                    data_dir="B:\\CloneCode\\data"), fake_hw())
+        self.assertEqual(core.py_home_dir(plan["install_dir"]), os.path.join("B:\\CloneCode", "tools", "python"))
+        with mock.patch.object(core, "free_gb", return_value=500.0):
+            fit = core.disk_fit(plan)
+        self.assertEqual(fit["drive_py"], fit["drive_program"])
+        self.assertEqual(fit["drive_program"], "B:\\")
+        self.assertTrue(fit["fits"])
+
+    def test_same_drive_space_is_checked_as_a_sum(self):
+        plan = core.build_plan(opts(install_dir="B:\\CloneCode", models_dir="B:\\CloneCode\\models"), fake_hw())
+        plan["disk_models_gb"] = 40.0
+        plan["disk_install_gb"] = 2.0
+        with mock.patch.object(core, "free_gb", return_value=41.0):
+            fit = core.disk_fit(plan)
+        self.assertFalse(fit["fits"])
+        self.assertGreater(fit["missing_gb"], 2.0)
+        with mock.patch.object(core, "free_gb", return_value=44.0):
+            self.assertTrue(core.disk_fit(plan)["fits"])
+
     def test_path_problems_and_disk_fit(self):
         plan = core.build_plan(opts(), fake_hw())
-        self.assertTrue(core.path_problems("install_dir", "C:\\", plan))
+        with mock.patch.object(core, "free_gb", return_value=500.0):
+            self.assertEqual(core.path_problems("install_dir", "C:\\", plan), [])
         self.assertTrue(core.path_problems("install_dir", "relative\\path", plan))
         self.assertTrue(core.path_problems("install_dir", "", plan))
         tmp = tempfile.gettempdir()
@@ -565,6 +600,46 @@ class Download(unittest.TestCase):
         n3, new3 = tasks.download(self.src(), dest, verify_existing=True)
         self.assertFalse(new3)
 
+    def test_probe_connection_reset_is_retried(self):
+        dest = os.path.join(self.tmp, "file.bin")
+        real_probe = tasks.probe
+        calls = []
+
+        def flaky_probe(url, headers=None, timeout=40):
+            calls.append(url)
+            if len(calls) <= 2:
+                raise urllib.error.URLError(ConnectionResetError(10054, "Удалённый хост принудительно разорвал подключение"))
+            return real_probe(url, headers, timeout)
+
+        with mock.patch.object(tasks, "probe", side_effect=flaky_probe):
+            n, new = tasks.download(self.src(), dest)
+        self.assertTrue(new)
+        self.assertEqual(n, len(self.data))
+        self.assertEqual(len(calls), 3)
+        with open(dest, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), RangeHandler.sha)
+
+    def test_download_failure_switches_source_and_resumes(self):
+        dest = os.path.join(self.tmp, "file.bin")
+        RangeHandler.drop_after = (len(self.data) // 3, 1)
+        src = self.src()[0]
+        n, new = tasks.download([src, dict(src)], dest, attempts=1)
+        self.assertTrue(new)
+        self.assertEqual(n, len(self.data))
+        self.assertEqual(RangeHandler.dropped, 1)
+        self.assertEqual(RangeHandler.ranges, ["bytes=%d-" % (len(self.data) // 3)])
+        with open(dest, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), RangeHandler.sha)
+
+    def test_public_hf_mirror_never_gets_token(self):
+        src = {"url": "https://huggingface.co/owner/model/resolve/main/file.gguf", "size": 10, "sha256": "a" * 64}
+        with mock.patch.object(tasks, "HF_MIRROR", "https://hf-mirror.com"):
+            public = tasks._with_hf_mirror([src], "")
+            private = tasks._with_hf_mirror([src], "secret")
+        self.assertEqual([s["url"] for s in public], [src["url"], src["url"].replace("huggingface.co", "hf-mirror.com")])
+        self.assertEqual(private, [src])
+        self.assertNotIn("Authorization", str(public))
+
     def test_resume_after_connection_drop(self):
         dest = os.path.join(self.tmp, "file.bin")
         RangeHandler.drop_after = (len(self.data) // 3, 2)      # оборвать первые 2 попытки
@@ -709,6 +784,31 @@ class ExtractAndRun(unittest.TestCase):
             f.write(head)
         with self.assertRaises(tasks.InstallError):
             tasks.extract_7z(bad, os.path.join(self.tmp, "o2"), exe)
+
+    def test_setup_python_uses_only_install_dir(self):
+        install_dir = os.path.join(self.tmp, "chosen")
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw))
+            if "venv" in cmd:
+                py = os.path.join(install_dir, ".venv", "Scripts", "python.exe")
+                os.makedirs(os.path.dirname(py), exist_ok=True)
+                open(py, "w").close()
+            return 0, []
+
+        with mock.patch.object(tasks, "run_cmd", side_effect=fake_run):
+            py = tasks.setup_python(os.path.join(self.tmp, "uv.exe"), install_dir)
+        self.assertTrue(py.startswith(install_dir))
+        install_cmd = calls[0][0]
+        self.assertIn("--no-bin", install_cmd)
+        self.assertIn("--no-registry", install_cmd)
+        self.assertIn("--managed-python", calls[1][0])
+        for cmd, kw in calls:
+            env = kw["env"]
+            for key in ("UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "TMP", "TEMP"):
+                self.assertTrue(env[key].startswith(install_dir), (cmd, key, env[key]))
+        self.assertNotIn("%APPDATA%", str(calls))
 
     def test_run_cmd_and_cancel(self):
         rc, out = tasks.run_cmd([sys.executable, "-c", "import sys; print('привет'); sys.exit(3)"])

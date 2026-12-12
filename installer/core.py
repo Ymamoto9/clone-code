@@ -39,11 +39,13 @@ VIDEO_NODES = models.MODEL_BY_ID["wan22_i2v"]["nodes"]
 # Что копируется из репозитория в папку установки (иначе — только отслеживаемые git файлы)
 PAYLOAD_DIRS = ["klod", "web"]
 PAYLOAD_FILES = ["klod.py", "requirements.txt", "README.md", "LICENSE", "config.example.json",
-                 "icon.ico", "icon.png", "icon_tg.ico", "icon_tg.png", "CloneCode.bat", "CloneCode Telegram.bat"]
+                 "icon.ico", "icon.png", "icon_tg.ico", "icon_tg.png", "CloneCode.bat", "CloneCode Telegram.bat",
+                 "installer/catalog.py", "installer/catalog.json", "installer/core.py", "installer/models.py",
+                 "installer/facts.json", "installer/tasks.py", "installer/bin/7zr.exe"]
 PAYLOAD_VENDOR = ["vendor/make_video.py"]
 
 INSTALL_RESERVE_GB = 2.0      # venv + инструменты
-PY_HOME_GB = 0.4              # Python, который uv кладёт в %APPDATA%\uv
+PY_HOME_GB = 0.4              # управляемый Python в <папка установки>\tools\python
 DISK_MARGIN_GB = 1.0          # запас на диске моделей сверх расчёта
 
 RAM_STEPS = (4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192)
@@ -294,6 +296,20 @@ def default_paths(hwd):
     return {"install_dir": root, "models_dir": os.path.join(root, "models"), "data_dir": data_dir}
 
 
+def normalize_dir(key, value):
+    """Добавить понятную подпапку, если пользователь выбрал сам корень диска."""
+    v = (value or "").strip().strip('"')
+    if not v or not os.path.isabs(v):
+        return v
+    path = os.path.normpath(v)
+    root = os.path.splitdrive(os.path.abspath(path))[0] + os.sep
+    if os.path.abspath(path).rstrip("\\/") == root.rstrip("\\/"):
+        subdir = {"models_dir": os.path.join("CloneCode", "models"),
+                  "data_dir": os.path.join("CloneCode", "data")}.get(key, "CloneCode")
+        return os.path.normpath(os.path.join(root, subdir))
+    return path
+
+
 def drive_of(path):
     p = os.path.normpath(os.path.abspath(path))
     return p[:3] if os.name == "nt" and len(p) >= 3 and p[1] == ":" else os.path.splitdrive(p)[0] or "/"
@@ -307,8 +323,8 @@ def free_gb(path):
         return 0.0
 
 
-def py_home_dir():
-    return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "uv")
+def py_home_dir(install_dir=None):
+    return os.path.join(install_dir or default_paths({})["install_dir"], "tools", "python")
 
 
 # ---------------------------------------------------------------- план
@@ -340,9 +356,9 @@ def build_plan(opts, hwd):
     if not any(models.MODEL_BY_ID[x]["kind"] == "llm" for x in msel):
         raise ValueError(unsupported_reason(hwd) or "Ни одна языковая модель не помещается в память этого ПК.")
     features = selection_features(msel, feats)
-    install_dir = os.path.normpath(opts["install_dir"])
-    models_dir = os.path.normpath(opts["models_dir"])
-    data_dir = os.path.normpath(opts["data_dir"])
+    install_dir = normalize_dir("install_dir", opts["install_dir"])
+    models_dir = normalize_dir("models_dir", opts["models_dir"])
+    data_dir = normalize_dir("data_dir", opts["data_dir"])
     backend = hwd.get("llama_backend") or "cpu"
 
     existing_comfy = (opts.get("comfy_dir") or "").strip().strip('"')
@@ -462,25 +478,35 @@ def build_plan(opts, hwd):
 
 
 def disk_fit(plan):
-    """Хватит ли места: модели — на диске папки моделей, программа — на диске установки, Python — на системном."""
+    """Суммарные требования по каждому диску; Python живёт внутри папки установки."""
     fm = free_gb(plan["models_dir"])
     fp = free_gb(plan["install_dir"])
-    fpv = free_gb(py_home_dir())
+    py_home = py_home_dir(plan["install_dir"])
+    fpv = free_gb(py_home)
+    dm, dp, dv = drive_of(plan["models_dir"]), drive_of(plan["install_dir"]), drive_of(py_home)
     need_m = plan["disk_models_gb"] + DISK_MARGIN_GB
-    need_p = plan["disk_install_gb"]
+    need_p = plan["disk_install_gb"] + PY_HOME_GB
+    needs = {dm.upper(): need_m, dp.upper(): need_p}
+    if dp.upper() == dm.upper():
+        needs[dp.upper()] += need_m
+    if dv.upper() not in needs:
+        needs[dv.upper()] = PY_HOME_GB
+    free = {dm.upper(): fm, dp.upper(): fp, dv.upper(): fpv}
+    ok_models = free[dm.upper()] >= needs[dm.upper()]
+    ok_program = free[dp.upper()] >= needs[dp.upper()]
+    ok_py = free[dv.upper()] >= needs[dv.upper()]
     return {"models_gb": plan["disk_models_gb"], "need_models_gb": need_m, "program_gb": need_p, "py_gb": PY_HOME_GB,
             "free_models": fm, "free_program": fp, "free_py": fpv,
-            "drive_models": drive_of(plan["models_dir"]), "drive_program": drive_of(plan["install_dir"]),
-            "drive_py": drive_of(py_home_dir()),
-            "ok_models": fm >= need_m, "ok_program": fp >= need_p, "ok_py": fpv >= PY_HOME_GB,
-            "fits": bool(fm >= need_m and fp >= need_p and fpv >= PY_HOME_GB),
-            "missing_gb": max(0.0, need_m - fm) + max(0.0, need_p - fp) + max(0.0, PY_HOME_GB - fpv),
-            "total_gb": need_m + need_p + PY_HOME_GB}
+            "drive_models": dm, "drive_program": dp, "drive_py": dv,
+            "ok_models": ok_models, "ok_program": ok_program, "ok_py": ok_py,
+            "fits": bool(ok_models and ok_program and ok_py),
+            "missing_gb": sum(max(0.0, needs[d] - free[d]) for d in needs),
+            "total_gb": sum(needs.values())}
 
 
 def path_problems(key, value, plan=None):
     """Список ошибок пути (пусто = можно). key: install_dir | models_dir | data_dir."""
-    v = (value or "").strip().strip('"')
+    v = normalize_dir(key, value)
     out = []
     if not v:
         return ["укажите папку"]
@@ -489,13 +515,13 @@ def path_problems(key, value, plan=None):
     if any(ch in v for ch in '*?"<>|'):
         out.append("в пути есть недопустимые символы")
     root = os.path.splitdrive(os.path.abspath(v))[0] + os.sep
-    if os.path.abspath(v).rstrip("\\/") == root.rstrip("\\/"):
-        out.append("нельзя прямо в корень диска — выберите папку")
     if plan is None:
         return out
     fit = disk_fit(plan)
     if key == "install_dir" and not fit["ok_program"]:
-        out.append("на диске %s свободно %.0f ГБ, нужно %.0f ГБ" % (fit["drive_program"], fit["free_program"], fit["program_gb"]))
+        same = fit["drive_program"].upper() == fit["drive_models"].upper()
+        need = fit["total_gb"] if same else fit["program_gb"]
+        out.append("на диске %s свободно %.0f ГБ, нужно %.0f ГБ" % (fit["drive_program"], fit["free_program"], need))
     if key == "models_dir" and not fit["ok_models"]:
         out.append("на диске %s свободно %.0f ГБ, нужно %.0f ГБ — уберите модели или выберите другой диск" % (
             fit["drive_models"], fit["free_models"], fit["need_models_gb"]))

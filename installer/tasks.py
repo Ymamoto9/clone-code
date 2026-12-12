@@ -25,6 +25,8 @@ CHUNK = 1024 * 1024
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 UA = {"User-Agent": "clone-code-setup/1.0 (+https://github.com/Ymamoto9/clone-code)"}
 HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/") or "https://huggingface.co"
+HF_MIRROR = os.environ.get("HF_MIRROR", "https://hf-mirror.com").rstrip("/")
+NETWORK_ERRORS = (urllib.error.HTTPError, urllib.error.URLError, OSError, http.client.HTTPException)
 
 
 class Cancelled(Exception):
@@ -33,6 +35,10 @@ class Cancelled(Exception):
 
 class InstallError(Exception):
     """Ошибка с текстом для пользователя."""
+
+
+class _SourceError(InstallError):
+    """Источник исчерпал попытки; можно продолжить на зеркале."""
 
 
 class GatedError(InstallError):
@@ -198,6 +204,44 @@ def _sleep(sec, cancel):
         time.sleep(min(0.25, max(0.0, end - time.time())))
 
 
+def _with_hf_mirror(sources, token):
+    """Публичный HF получает запасной маршрут; токен никогда не отправляется на mirror."""
+    out = [dict(s) for s in sources]
+    if token or HF_MIRROR.lower() in ("", "0", "off", "none"):
+        return out
+    known = {s.get("url") for s in out}
+    for src in sources:
+        url = src.get("url") or ""
+        if not is_hf(url):
+            continue
+        parts = urllib.parse.urlsplit(url)
+        mirror = urllib.parse.urlunsplit(urllib.parse.urlsplit(HF_MIRROR)._replace(path=parts.path, query=parts.query))
+        if mirror not in known:
+            out.append(dict(src, url=mirror))
+            known.add(mirror)
+    return out
+
+
+def _probe_retry(url, headers, name, log, cancel, attempts=4):
+    last = None
+    for attempt in range(attempts):
+        if cancel():
+            raise Cancelled()
+        try:
+            return probe(url, headers)
+        except NETWORK_ERRORS as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code not in (408, 425, 429):
+                raise
+            last = e
+            if attempt + 1 >= attempts:
+                break
+            wait = 2 * (attempt + 1)
+            log("warn", "%s: %s не ответил на проверку файла (%s) — повтор %d/%d через %d с" % (
+                name, urllib.parse.urlsplit(url).netloc, str(e)[:110], attempt + 1, attempts - 1, wait))
+            _sleep(wait, cancel)
+    raise last
+
+
 def download(sources, dest, token="", log=None, progress=None, cancel=None,
              verify_existing=False, attempts=12):
     """Скачать файл в dest (атомарно, через .part) с докачкой и проверкой sha256.
@@ -214,15 +258,15 @@ def download(sources, dest, token="", log=None, progress=None, cancel=None,
     headers = {"Authorization": "Bearer " + token} if token else {}
     last_err = None
 
-    for src in sources:
+    for src in _with_hf_mirror(sources, token):
         url = src["url"]
         try:
-            info = probe(url, headers)
+            info = _probe_retry(url, headers, name, log, cancel)
             if info["gated"]:
                 repo = hf_repo(url)
                 if token:
                     _hf_ask_access(repo, token)
-                    info = probe(url, headers)
+                    info = _probe_retry(url, headers, name, log, cancel)
                 if info["gated"]:
                     raise GatedError("Модель закрыта (gated). Откройте её страницу на Hugging Face, войдите и нажмите "
                                      "«Agree and access repository», затем повторите.",
@@ -251,12 +295,18 @@ def download(sources, dest, token="", log=None, progress=None, cancel=None,
             return _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, attempts), True
         except (Cancelled, GatedError):
             raise
+        except _SourceError as e:
+            last_err = e
+            log("warn", "%s: переключаю источник %s — загруженные части сохранены" % (
+                name, urllib.parse.urlsplit(url).netloc))
         except InstallError:
             raise                                   # уже с пояснением и именем файла
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        except NETWORK_ERRORS as e:
             last_err = e
             log("warn", "%s: источник %s не отдал файл (%s)" % (name, urllib.parse.urlsplit(url).netloc, str(e)[:160]))
-    raise InstallError("не удалось скачать %s: %s" % (name, str(last_err)[:300] if last_err else "нет источников"))
+    raise InstallError("не удалось скачать %s: %s. Проверьте подключение к интернету и нажмите «Повторить» — "
+                       "частично скачанные данные сохранены и загрузка продолжится с места обрыва." % (
+                           name, str(last_err)[:300] if last_err else "нет источников"))
 
 
 def _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, attempts):
@@ -273,7 +323,7 @@ def _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, att
                 if total and have >= total:
                     break
                 if attempt:                     # подписанная ссылка CDN могла протухнуть — берём свежую
-                    info = probe(src["url"], headers)
+                    info = _probe_retry(src["url"], headers, name, log, cancel, attempts=2)
                     url = info["url"] or url
                 hasher = hashlib.sha256()
                 if have:
@@ -324,7 +374,7 @@ def _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, att
                 log("warn", "%s: связь оборвалась (%s) — продолжаю с %s через %d с" % (name, str(e)[:100], fmt_gb(have_now), wait))
                 _sleep(wait, cancel)
         else:
-            raise InstallError("%s: не удалось скачать файл после %d попыток" % (name, attempts))
+            raise _SourceError("%s: источник не отдал файл после %d попыток" % (name, attempts))
 
         if cancel():
             raise Cancelled()
@@ -502,16 +552,23 @@ def setup_python(uv_exe, install_dir, log=None, cancel=None):
     log = log or (lambda *a: None)
     cancel = cancel or (lambda: False)
     env = child_env()
+    py_home = os.path.join(install_dir, "tools", "python")
+    uv_cache = os.path.join(install_dir, "tools", "uv-cache")
+    uv_temp = os.path.join(install_dir, "tools", "tmp")
+    for path in (py_home, uv_cache, uv_temp):
+        os.makedirs(path, exist_ok=True)
+    env.update(UV_PYTHON_INSTALL_DIR=py_home, UV_CACHE_DIR=uv_cache, TMP=uv_temp, TEMP=uv_temp)
     venv = os.path.join(install_dir, ".venv")
     py = os.path.join(venv, "Scripts", "python.exe")
     req = os.path.join(install_dir, "requirements.txt")
-    log("info", "Ставлю Python %s (скачается ~100 МБ в папку uv внутри %s)…" % (catalog.PYTHON_VERSION, "%APPDATA%\\uv"))
-    rc, out = run_cmd([uv_exe, "python", "install", catalog.PYTHON_VERSION], env=env, log=log, cancel=cancel)
+    log("info", "Ставлю Python %s в %s; кеш uv — в %s…" % (catalog.PYTHON_VERSION, py_home, uv_cache))
+    rc, out = run_cmd([uv_exe, "python", "install", "--install-dir", py_home, "--no-bin", "--no-registry",
+                       catalog.PYTHON_VERSION], env=env, log=log, cancel=cancel)
     if rc != 0:
         raise InstallError("не получилось установить Python %s (uv, код %d): %s" % (catalog.PYTHON_VERSION, rc, " | ".join(out[-3:])[:400]))
     if not os.path.isfile(py):
         log("info", "Создаю виртуальное окружение (.venv)…")
-        rc, out = run_cmd([uv_exe, "venv", "--python", catalog.PYTHON_VERSION, venv], env=env, log=log, cancel=cancel)
+        rc, out = run_cmd([uv_exe, "venv", "--managed-python", "--python", catalog.PYTHON_VERSION, venv], env=env, log=log, cancel=cancel)
         if rc != 0 or not os.path.isfile(py):
             raise InstallError("не получилось создать .venv (код %d): %s" % (rc, " | ".join(out[-3:])[:400]))
     log("info", "Ставлю зависимости Clone Code ( Pillow, pywebview, aiogram, faster-whisper…)…")

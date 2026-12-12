@@ -147,9 +147,10 @@ LEGACY_TIERS = {"lite": ("qwen3_4b",), "basic": ("qwen3_4b",), "standard": ("qwe
 
 def opts_from_args(a, hw):
     paths = core.default_paths(hw)
-    ex = _existing_config(a.get("install-dir") or paths["install_dir"])
+    install_dir = core.normalize_dir("install_dir", a.get("install-dir") or paths["install_dir"])
+    ex = _existing_config(install_dir)
     if ex:
-        paths["install_dir"] = os.path.normpath(a.get("install-dir") or paths["install_dir"])
+        paths["install_dir"] = install_dir
         paths["models_dir"] = os.path.dirname(os.path.dirname(ex.get("llama_server") or "")) or paths["models_dir"]
         paths["data_dir"] = ex.get("workdir") or paths["data_dir"]
     if a.get("tier") or a.get("engines"):
@@ -164,9 +165,9 @@ def opts_from_args(a, hw):
         feats = {x.strip() for x in str(a["features"]).split(",") if x.strip()}
     return {
         "models": msel, "features": feats,
-        "install_dir": a.get("install-dir") or paths["install_dir"],
-        "models_dir": a.get("models-dir") or paths["models_dir"],
-        "data_dir": a.get("data-dir") or paths["data_dir"],
+        "install_dir": install_dir,
+        "models_dir": core.normalize_dir("models_dir", a.get("models-dir") or paths["models_dir"]),
+        "data_dir": core.normalize_dir("data_dir", a.get("data-dir") or paths["data_dir"]),
         "comfy_dir": a.get("comfy-dir") or "",
         "hf_token": a.get("hf-token") or os.environ.get("HF_TOKEN") or "",
         "tg_token": a.get("tg-token") or "",
@@ -203,7 +204,7 @@ def describe_plan(plan, out):
         out.print("  %-52s %9s   -> %s" % (it["title"][:52], tasks.fmt_gb(it["size"]), it["final_path"]))
     fit = core.disk_fit(plan)
     out.print("Итого скачать: %s · на диске (модели): ~%s · (программа+Python): ~%.1f ГБ" % (
-        tasks.fmt_gb(plan["download_gb"] * tasks.GB), tasks.fmt_gb(plan["disk_models_gb"] * tasks.GB), fit["program_gb"] + fit["py_gb"]))
+        tasks.fmt_gb(plan["download_gb"] * tasks.GB), tasks.fmt_gb(plan["disk_models_gb"] * tasks.GB), fit["program_gb"]))
     out.print("Место: %s модели (%.0f ГБ свободно) · %s программа (%.0f) · %s Python (%.0f) — %s" % (
         fit["drive_models"], fit["free_models"], fit["drive_program"], fit["free_program"], fit["drive_py"], fit["free_py"],
         "хватает" if fit["fits"] else "НЕ ХВАТАЕТ %.0f ГБ" % fit["missing_gb"]))
@@ -1008,6 +1009,7 @@ class SetupApp:
         pad.pack(fill="both", expand=True, padx=48, pady=(28, 20))
         self._label(pad, "Куда ставить?", font=FONT_H).pack(anchor="w")
         self._label(pad, "Программа и модели могут лежать на разных дисках. Большие модели лучше держать на SSD — они загружаются заметно быстрее. "
+                         "При выборе корня диска папка CloneCode будет добавлена автоматически. "
                          "На следующем шаге счётчик покажет, хватает ли места на выбранных дисках.", COL["muted"], wraplength=self._wrap(800), justify="left").pack(anchor="w", pady=(4, 14))
         self.path_rows = tk.Frame(pad, bg=COL["bg"])
         self.path_rows.pack(fill="x")
@@ -1023,7 +1025,7 @@ class SetupApp:
             e = tk.Entry(c, textvariable=self.V[key], bg=COL["input"], fg=COL["text"], insertbackground=COL["text"], relief="flat",
                          highlightthickness=1, highlightbackground=COL["border"], highlightcolor=COL["accent"], font=FONT)
             e.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(16, 12), pady=(6, 2))
-            tk.Button(c, text="Обзор…", command=lambda k=key: self._browse_dir(self.V[k]), bg=COL["card"], fg=COL["accent"],
+            tk.Button(c, text="Обзор…", command=lambda k=key: self._browse_dir(k), bg=COL["card"], fg=COL["accent"],
                       activebackground=COL["border"], activeforeground=COL["accent_dark"], relief="flat", bd=0, cursor="hand2", font=FONT).grid(row=1, column=2, padx=(0, 12), pady=(6, 2))
             c.grid_columnconfigure(1, weight=1)
             self.path_status[key] = self._label(c, "", COL["dim"], bg=COL["card"], anchor="w")
@@ -1058,11 +1060,12 @@ class SetupApp:
                     self.V[k].set(d[k])
         self._validate_paths()
 
-    def _browse_dir(self, var):
+    def _browse_dir(self, key):
         from tkinter import filedialog
+        var = self.V[key]
         p = filedialog.askdirectory(initialdir=var.get() or os.path.expanduser("~"), title="Выберите папку", parent=self.root)
         if p:
-            var.set(os.path.normpath(p))
+            var.set(core.normalize_dir(key, p))
             self._validate_paths()
 
     def _validate_paths(self):
@@ -1070,13 +1073,15 @@ class SetupApp:
         if not hasattr(self, "path_status"):
             return
         for key, title, _ in self.path_specs:
-            v = self.V[key].get()
-            probs = core.path_problems(key, v, plan) if v else []
+            raw = self.V[key].get()
+            v = core.normalize_dir(key, raw)
+            probs = core.path_problems(key, raw, plan) if raw else []
             if probs:
                 txt, col = "✕ " + probs[0], COL["danger"]
             else:
                 free = core.free_gb(v) if os.path.isabs(v) else 0
-                txt, col = "✓ свободно %.0f ГБ" % free, COL["ok"]
+                prefix = "✓ %s · " % v if v != os.path.normpath(raw) else "✓ "
+                txt, col = prefix + "свободно %.0f ГБ" % free, COL["ok"]
             self.path_status[key].configure(text=txt, fg=col)
         self._paths_ok()
 
@@ -1335,11 +1340,13 @@ class SetupApp:
                     self.show(IDX_FIN)
                 elif kind == "cancelled":
                     self.installing = False
-                    self._log("warn", "Остановлено пользователем. Уже скачанное сохранено — запустите установку снова, чтобы продолжить.")
+                    self.retry = True
+                    self._log("warn", "Остановлено пользователем. Уже скачанное сохранено — нажмите «Повторить», чтобы продолжить.")
                     self.pb_step.configure(value=0)
                     self.btn_next.configure(text="Повторить", state="normal")
                 elif kind == "error":
                     self.installing = False
+                    self.retry = True
                     text = ev[1]
                     page = ev[2] if len(ev) > 2 else ""
                     self._log("err", "ОШИБКА: " + text)
