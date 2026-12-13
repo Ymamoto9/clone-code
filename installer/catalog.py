@@ -12,7 +12,7 @@ import json
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "4.4.0"          # версия приложения/установщика (совпадает с тегом релиза GitHub)
+APP_VERSION = "4.4.1"          # версия приложения/установщика (совпадает с тегом релиза GitHub)
 PYTHON_VERSION = "3.14"        # версия Python, которую ставит установщик через uv
 
 LLAMA_TAG = "b13146"           # сборка llama.cpp (ggml-org/llama.cpp)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Собрать установщик в один exe:  python installer/build_installer.py [--version 4.4.0]
+"""Собрать установщик в один exe:  python installer/build_installer.py [--version 4.4.1]
 
 Что делает:
   1. payload/ — чистая копия файлов приложения (только отслеживаемые git файлы по списку из core.py),
