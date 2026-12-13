@@ -187,7 +187,10 @@ def item(rel):
 
 def remaining_bytes(it):
     size = it.get("size") or 0
-    if not size or it.get("addon"):
+    if it.get("addon"):
+        from . import genaddons
+        return genaddons.remaining_bytes(it)
+    if not size:
         return size
     try:
         partial = os.path.getsize(it["path"] + ".part")
@@ -579,10 +582,15 @@ def _drop(path):
         pass
 
 
+def _ensure_pump():
+    with ML:
+        if PUMP[0]:
+            return
+        PUMP[0] = True
+    threading.Thread(target=_pump, daemon=True, name="gen-models-dl").start()
+
+
 def _pump():
-    if PUMP[0]:
-        return
-    PUMP[0] = True
     try:
         while True:
             with ML:
@@ -604,7 +612,11 @@ def _pump():
                 from . import feedback
                 feedback.report_job("download", RuntimeError(nxt.get("error")))
     finally:
-        PUMP[0] = False
+        with ML:
+            PUMP[0] = False
+            pending = any(t["state"] == "queued" for t in TASKS.values())
+        if pending:
+            _ensure_pump()
 
 
 def start(key, token=""):
@@ -624,7 +636,7 @@ def start(key, token=""):
         else:
             TASKS[key] = {"key": key, "state": "queued", "got": 0, "total": it["size"] or 0, "speed": 0.0,
                           "error": None, "token": token or "", "verify": False}
-    threading.Thread(target=_pump, daemon=True, name="gen-models-dl").start()
+    _ensure_pump()
     return {"ok": True, "queued": True, "msg": "Поставил в очередь."}
 
 

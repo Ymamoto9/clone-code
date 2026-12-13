@@ -167,6 +167,17 @@ def _fit(mid, hwd, need, disk_free):
     return fit
 
 
+def remaining_bytes(it):
+    size = it.get("size") or 0
+    if not size or it.get("kind") != "file":
+        return size
+    try:
+        partial = os.path.getsize(it["path"] + ".part")
+    except OSError:
+        return size
+    return size - partial if partial < size else size
+
+
 def groups(hw=None, disk_free=None, item_factory=None):
     _, _, models, _ = _modules()
     hwd = _compat_hardware(hw)
@@ -177,12 +188,12 @@ def groups(hw=None, disk_free=None, item_factory=None):
     for gid, meta in entries:
         items = [item_factory(PREFIX + iid) for iid in item_ids(gid, hwd)]
         missing = [x for x in items if not x["installed"]]
-        need = sum((x.get("size") or 0) + ((x["spec"].get("disk_gb") or 0) * GB if x["kind"] != "file" else 0)
+        need = sum(remaining_bytes(x) + ((x["spec"].get("disk_gb") or 0) * GB if x["kind"] != "file" else 0)
                    for x in missing)
         installed = not missing
         if gid == "telegram":
             installed = bool(features().get("telegram"))
-        model_size = sum(x["size"] for x in missing if not x["iid"].startswith("llama_"))
+        model_size = sum(remaining_bytes(x) for x in missing if not x["iid"].startswith("llama_"))
         out.append({
             "id": gid, "name": meta["name"], "style": meta.get("style") or ("Зрение" if meta["kind"] == "vlm" else "Агент"),
             "what": meta.get("what") or "", "best": meta.get("best") or "", "speed": "",

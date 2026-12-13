@@ -28,7 +28,10 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
    '/api/state':{model:'Qwen3-14B',features:{image:true},custom_models:[{name:'Qwen3-4B',path:'test.gguf'}]},'/api/model':{ok:true,mode:'custom:Qwen3-4B',msg:'ok'},'/api/sessions':[{name:'Мастерская',active:true,sessions:[{id:'one',title:'Приложение для заметок'},{id:'two',title:'Палитра для сайта'}]}],
    '/api/gen/x/models/catalog':{hw:{ram:16,vram:8},disk_free:10737418240,dir:'models',groups:[
     {id:'qwen3_4b',kind:'llm',name:'Qwen3-4B',style:'Агент',what:'Тестовая модель',license:[],items:[],installed:true,need:0,fit:{level:'ok',text:'потянет'},caps:[]},
-    {id:'voice',kind:'feature',name:'Голосовой ввод',style:'Функция',what:'Тестовый компонент',license:[],items:[],installed:false,need:0,fit:{level:'ok',text:'потянет'},caps:[]}
+    {id:'voice',kind:'feature',name:'Голосовой ввод',style:'Функция',what:'Тестовый компонент',license:[],items:[
+     {key:'addon:one',rel:'one',file:'one.gguf',kind:'file',size:2048,installed:false,dl:{state:'downloading',got:1024,total:2048,pct:50,speed:1048576}},
+     {key:'addon:two',rel:'two',file:'two.gguf',kind:'file',size:2048,installed:false,dl:{state:'queued',got:0,total:2048}}
+    ],installed:false,need:0,fit:{level:'ok',text:'потянет'},caps:[]}
    ]},
    '/api/gen/x/shoot/list':{projects:[]},'/api/gen/upload':{ok:true,url:'/demo/ideogram-cat.jpg',name:'Кот.jpg',path:'test.jpg'},'/api/gen/gallery':[], '/api/projects':[], '/api/gen/schema':schema,'/api/gen/x/ready/solutions':recipes
   })[path]||{list:[],items:[],files:[]}});
@@ -47,7 +50,12 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
  await p.waitForSelector('.gx-model-card');
  assert.equal(await p.locator('.gx-model-card').count(),1);
  await p.getByRole('button',{name:'Функции',exact:true}).click();
- await p.locator('.gx-model-card').filter({hasText:'Голосовой ввод'}).waitFor();
+ const voiceCard=p.locator('.gx-model-card').filter({hasText:'Голосовой ввод'});
+ await voiceCard.waitFor();
+ await voiceCard.locator('summary').click();
+ assert.match(await voiceCard.innerText(),/50% · 1\.0 МБ\/с/);
+ assert.match(await voiceCard.innerText(),/В очереди/);
+ assert(!/undefined|downloading|queued/.test(await voiceCard.innerText()));
  await p.getByRole('button',{name:'Агент',exact:true}).last().click();
  await p.getByRole('button',{name:'✓ Выбрать в агенте',exact:true}).click();
  await p.waitForFunction(()=>document.querySelector('#model-tag').textContent.includes('Qwen3-4B'));

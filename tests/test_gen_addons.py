@@ -59,6 +59,7 @@ class GenAddonsTest(unittest.TestCase):
         for p in reversed(self.patches):
             p.stop()
         genmodels.TASKS.clear()
+        genmodels.PUMP[0] = False
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_pick_comfy_cancel_invalid_busy_and_success(self):
@@ -121,6 +122,54 @@ class GenAddonsTest(unittest.TestCase):
         self.assertEqual(qwen["fit"]["level"], "no")
         light = next(g for g in agent if g["id"] == "lfm3_17b")
         self.assertNotEqual(light["fit"]["level"], "no")
+
+    def test_addon_download_need_subtracts_partial_file(self):
+        it = genaddons.item("llm_fast")
+        os.makedirs(os.path.dirname(it["path"]), exist_ok=True)
+        with open(it["path"] + ".part", "wb") as f:
+            f.write(b"x" * 137)
+        qwen = next(g for g in genmodels.catalog("agent")["groups"] if g["id"] == "qwen3_4b")
+        self.assertEqual(qwen["need"], it["size"] - 137)
+        self.assertEqual(genmodels.remaining_bytes(it), it["size"] - 137)
+
+    def test_addon_status_has_progress_and_hides_token(self):
+        key = "addon:llm_fast"
+        genmodels.TASKS[key] = {"key": key, "state": "downloading", "got": 25, "total": 100,
+                                "speed": 10.0, "token": "secret", "error": None, "verify": False}
+        view = genmodels.item(key)["dl"]
+        self.assertEqual(view["pct"], 25)
+        self.assertEqual(view["speed"], 10.0)
+        self.assertNotIn("token", view)
+
+    def test_pump_restarts_for_task_queued_during_shutdown(self):
+        from collections import OrderedDict
+
+        class LateQueue(OrderedDict):
+            def __init__(self):
+                super().__init__()
+                self.scans = 0
+
+            def values(self):
+                self.scans += 1
+                snapshot = list(super().values())
+
+                def iterate():
+                    yield from snapshot
+                    if self.scans == 2:
+                        self["late"] = {"key": "late", "state": "queued", "got": 0, "total": 1}
+
+                return iterate()
+
+        tasks = LateQueue()
+        tasks["first"] = {"key": "first", "state": "queued", "got": 0, "total": 1}
+        genmodels.PUMP[0] = False
+        with mock.patch.object(genmodels, "TASKS", tasks), \
+                mock.patch.object(genmodels, "item", return_value={}), \
+                mock.patch.object(genmodels, "_download", side_effect=lambda t, it: t.update(state="done")), \
+                mock.patch.object(genmodels, "_ensure_pump") as restart:
+            genmodels._pump()
+        restart.assert_called_once_with()
+        self.assertEqual(tasks["late"]["state"], "queued")
 
     def test_llm_is_registered_without_replacing_active_brain(self):
         genaddons.finish_group("qwen4_35b")

@@ -1035,11 +1035,13 @@ const GenExt = (() => {
       const files = h("div", { class: "gx-model-files" });
       for (const f of g.items || []) {
         const dl = f.dl;
+        const dlText = dl && (dl.state === "queued" ? "В очереди" : dl.state === "pausing" ? "Пауза…" :
+          `${dl.pct || 0}% · ${dl.speed ? (dl.speed / 1048576).toFixed(1) + " МБ/с" : dl.got ? "Скачивание" : "Соединение…"}`);
         files.append(h("div", { class: "gx-file-row" },
           h("span", { class: f.installed ? "ok" : "muted" }, f.installed ? "✓" : "○"),
           h("span", { class: "gx-file-name", title: f.rel }, f.addon && f.kind !== "file" ? f.title : f.file),
           h("span", null, f.size ? fmtGB(f.size) : (f.kind === "file" ? "—" : "архив")),
-          dl && ["downloading", "queued", "pausing"].includes(dl.state) ? h("span", { class: "gx-dl" }, dl.verify ? "Проверка файла…" : `${dl.pct}% · ${dl.speed ? (dl.speed / 1048576).toFixed(1) + " МБ/с" : dl.state}`,
+          dl && ["downloading", "queued", "pausing"].includes(dl.state) ? h("span", { class: "gx-dl" }, dl.verify ? "Проверка файла…" : dlText,
             button("⏸", async () => { await post("models/pause", { key: f.key }); await loadModels(); }, "btn-sm", "Пауза")) : null,
           dl && ["paused", "error"].includes(dl.state) ? h("span", { class: "gx-dl err" }, dl.error || "Пауза",
             button("▶", async () => { await post("models/start", { key: f.key, token: X.hfToken }); await loadModels(); }, "btn-sm", "Продолжить")) : null,
