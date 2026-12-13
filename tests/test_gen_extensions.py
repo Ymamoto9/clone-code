@@ -196,6 +196,109 @@ class GenExtensionsTest(unittest.TestCase):
             self.assertEqual(im.size, (2400, 2400))
             self.assertEqual(im.format, "JPEG")
 
+    def test_02c_batch_reader_and_writer_share_lock(self):
+        state = {"id": "reader", "state": "running"}
+        genbatch._save(state)
+        reading, release, saving = threading.Event(), threading.Event(), threading.Event()
+        real_load = json.load
+
+        def held_reader(stream):
+            reading.set()
+            release.wait(3)
+            return real_load(stream)
+
+        def writer():
+            saving.set()
+            genbatch._save(dict(state, state="done"))
+
+        from concurrent.futures import ThreadPoolExecutor
+        with mock.patch.object(json, "load", held_reader), ThreadPoolExecutor(2) as pool:
+            read = pool.submit(genbatch._load, state["id"])
+            try:
+                self.assertTrue(reading.wait(2))
+                write = pool.submit(writer)
+                self.assertTrue(saving.wait(2))
+                acquired = genbatch.BL.acquire(blocking=False)
+                if acquired:
+                    genbatch.BL.release()
+                self.assertFalse(acquired)
+            finally:
+                release.set()
+            self.assertEqual(read.result()["state"], "running")
+            write.result()
+        self.assertEqual(genbatch._load(state["id"])["state"], "done")
+        genbatch.remove(state["id"])
+
+    def test_02d_batch_retry_only_windows_lock(self):
+        state = {"id": "retry"}
+        locked = PermissionError()
+        locked.winerror = 5
+        with mock.patch.object(os, "replace", wraps=os.replace, side_effect=[locked, locked, mock.DEFAULT]) as op:
+            genbatch._save(state)
+            self.assertEqual(op.call_count, 3)
+        with mock.patch.object(os, "replace", side_effect=OSError(28, "disk full")) as op:
+            with self.assertRaises(genbatch._SaveError):
+                genbatch._save(state)
+            self.assertEqual(op.call_count, 1)
+        genbatch.remove("retry")
+
+    @unittest.skipUnless(os.name == "nt", "Windows denies replacing an open file")
+    def test_02e_batch_external_reader(self):
+        state = {"id": "locked", "count": 0}
+        genbatch._save(state)
+        path = genbatch._state_path(state["id"])
+        with open(path, encoding="utf-8") as reader:
+            for count in (1, 2):
+                genbatch._save(dict(state, count=count))
+                self.assertEqual(genbatch._load("locked")["count"], count)
+            self.assertEqual(json.load(reader)["count"], 0)
+        self.assertEqual(genbatch._load("locked")["count"], 2)
+        genbatch._save(dict(state, count=3))
+        self.assertFalse(os.path.exists(path + ".pending"))
+        self.assertEqual(genbatch._load("locked")["count"], 3)
+        genbatch.remove("locked")
+
+    def test_02f_batch_storage_failure_and_resume(self):
+        replace = os.replace
+        def full_disk(src, dst):
+            if str(dst).endswith(".json") and os.path.exists(dst):
+                raise OSError(28, "disk full")
+            return replace(src, dst)
+
+        for fail_at in (1, 4):
+            out = os.path.join(self.tmp, "disk-%d" % fail_at)
+            with mock.patch.object(genbatch, "_unit", wraps=genbatch._unit) as unit:
+                with mock.patch.object(genbatch, "_launch"):
+                    bid = genbatch.start({"kind": "color", "color": {"auto": True},
+                                          "source": {"folder": self.src, "recursive": True},
+                                          "output": {"mode": "custom", "folder": out, "overwrite": True}})
+                calls = []
+                def fault(src, dst):
+                    if dst == genbatch._state_path(bid):
+                        calls.append(dst)
+                        if len(calls) >= fail_at:
+                            return full_disk(src, dst)
+                    return replace(src, dst)
+
+                with mock.patch.object(os, "replace", fault):
+                    genbatch._run(bid)
+                    view = genbatch.view(bid)
+                    self.assertEqual(view["state"], "paused")
+                    self.assertTrue(view["resumable"])
+                    self.assertIn("памяти", view["error"])
+                    self.assertEqual(view["stats"]["err"], 0)
+                    with self.assertRaises(genbatch._SaveError):
+                        genbatch.resume(bid)
+                    self.assertEqual(genbatch.view(bid)["state"], "paused")
+                with mock.patch.object(genbatch, "_launch") as launch:
+                    genbatch.resume(bid)
+                    if launch.called:
+                        genbatch._run(bid)
+                self.assertEqual(unit.call_count, 3)
+                self.assertEqual(genbatch._load(bid)["state"], "done")
+                self.assertEqual(genbatch.view(bid)["stats"]["ok"], 3)
+                genbatch.remove(bid)
+
     def test_03_prompt_crud(self):
         t = genprompts.save({"name": "  Портрет ", "kind": "edit", "prompt": "Тёплый свет", "negative": "размытие",
                              "engine": "animagine", "opts": {"seed": 42, "denoise": 0.6}})

@@ -42,6 +42,7 @@ _ALLOW = set()                                 # папки, из которых
 _TH = {}                                       # превью: path -> (mtime, size, bytes)
 _RESUMED = [False]
 _ALL = {"mt": None, "list": None}              # кэш списка пакетов по mtime папки состояния
+_UNSAVED = {}  # последнее состояние при отказе и основной, и резервной записи
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".jfif", ".gif", ".avif")
 VID_EXT = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".mts", ".m2ts", ".3gp")
@@ -130,27 +131,64 @@ def _state_path(bid):
     return os.path.join(_state_dir(), bid + ".json")
 
 
+class _SaveError(gen.GenError):
+    """Сбой записи пакета, а не обработки отдельного изображения."""
+
+
+def _replace_state(src, dst):
+    waits = iter((0.02, 0.05, 0.1))
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            delay = next(waits, None)
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+
+
 def _save(b):
     with BL:
         b["touched"] = time.time()
         data = {k: v for k, v in b.items() if not k.startswith("_")}
-        p = _state_path(b["id"])
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-        os.replace(tmp, p)
+        try:
+            p = _state_path(b["id"])
+            tmp, backup = p + ".tmp", p + ".pending"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            # Если уже есть резерв, сначала обновляем его. После успешного
+            # переноса в основной файл старый резерв не может затенить новый JSON.
+            if os.path.exists(backup):
+                _replace_state(tmp, backup)
+                tmp = backup
+            try:
+                _replace_state(tmp, p)
+            except PermissionError:
+                if not os.path.isfile(p):
+                    raise
+                if tmp != backup:
+                    _replace_state(tmp, backup)
+        except OSError as exc:
+            raise _SaveError("Не удалось сохранить прогресс пакета. Проверьте свободное место "
+                             "и права записи в папку данных.") from exc
+        _UNSAVED.pop(b["id"], None)
         _ALL["mt"] = None
         _allow_dir(b.get("src_root"))
         _allow_dir(b.get("out_dir"))
 
 
 def _load(bid):
-    p = _state_path(bid)
-    try:
-        with open(p, encoding="utf-8") as f:
-            b = json.load(f)
-    except Exception:
-        return None
+    with BL:
+        if bid in _UNSAVED:
+            return _UNSAVED[bid]
+        p = _state_path(bid)
+        backup = p + ".pending"
+        try:
+            with open(backup if os.path.isfile(backup) else p, encoding="utf-8") as f:
+                b = json.load(f)
+        except (OSError, ValueError):
+            return None
     _allow_dir(b.get("src_root"))
     _allow_dir(b.get("out_dir"))
     return b
@@ -843,11 +881,15 @@ def _item(b, it, j):
             it["el"] = round(it["el"] + time.time() - t0, 1)
             with BL:
                 b["streak"] = 0
-            _save(b)
-            if s.get("pause_sec") and it["vdone"] < variants:
-                time.sleep(s["pause_sec"])
+            # Последний вариант сохраняется в _finish_item вместе со статистикой.
+            if it["vdone"] < variants:
+                _save(b)
+                if s.get("pause_sec"):
+                    time.sleep(s["pause_sec"])
     except tools.Stopped:
         it["status"] = "pending"
+    except _SaveError:
+        raise
     except gen.GenError as e:
         it["status"] = "error"
         it["error"] = str(e)
@@ -951,7 +993,14 @@ def _run(bid):
                 continue
             with BL:
                 b["cur"] = it["i"]
-            _item(b, it, j)
+            try:
+                _item(b, it, j)
+            except _SaveError as exc:
+                with BL:
+                    if any(x["status"] not in ("done", "error") for x in b["items"]):
+                        b.update(pause=True, error=str(exc))
+                    _log(b, str(exc))
+                break
             if s.get("pause_sec") and it["vdone"] >= s["variants"]:
                 time.sleep(s["pause_sec"])
     finally:
@@ -983,14 +1032,20 @@ def _run(bid):
             _log(b, {"done": "Готово: %d результатов" % len(outs), "paused": "Пауза", "stopped": "Остановлен",
                      "error": "Ошибка"}[b["state"]])
             _cleanup_staged(b)
-            _save(b)
-            state, after, outs_n = b["state"], s.get("after"), len(outs)
-        try:
+            try:
+                _save(b)
+            except _SaveError as exc:
+                b.update(state="paused", error=str(exc) + " Прогресс остался только в памяти. "
+                         "Устраните причину и нажмите «Продолжить» до закрытия приложения.", finished=None)
+                _log(b, b["error"])
+                j.update(state="error", text=b["error"], error=b["error"])
+                _UNSAVED[bid] = b
+                _ALL["mt"] = None
+            state, after = b["state"], s.get("after")
+            # Не отдавать «готово» опросу интерфейса до обновления галереи.
             _write_report(b)
-            if state == "done" and outs_n:
+            if state == "done" and outs:
                 _gallery_meta(b)
-        except Exception:
-            pass
         if state == "done" and after in ("sleep", "shutdown"):
             time.sleep(5)
             _power(after)
@@ -1059,12 +1114,12 @@ def _gallery_meta(b):
     if not outs:
         return
     d = os.path.join(gen.gen_root(), time.strftime("%Y-%m-%d", time.localtime(b.get("finished") or time.time())))
-    os.makedirs(d, exist_ok=True)
     meta = {"id": b["id"], "kind": "batch", "title": "📦 " + b["title"] + " · " + (b["spec"].get("prompt") or "")[:60],
             "ts": b.get("finished") or time.time(), "files": outs[:12], "caption": b["spec"].get("prompt"),
             "spec": {"kind": "batch", "batch": b["spec"]}, "elapsed": b.get("active"),
             "batch": {"id": b["id"], "out_dir": b["out_dir"], "n": len(outs)}}
     try:
+        os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, b["id"] + ".json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=1)
     except Exception:
@@ -1074,12 +1129,12 @@ def _gallery_meta(b):
 # ====================================================================== управление
 
 def _get(bid):
-    b = _load(bid)
-    if not b:
-        with BL:
-            cur = CUR["b"]
+    with BL:
+        cur = CUR["b"]
         if cur and cur["id"] == bid:
             return cur
+    b = _load(bid)
+    if not b:
         raise gen.GenError("Пакет не найден (возможно, его удалили).")
     return b
 
@@ -1106,13 +1161,17 @@ def resume(bid):
         if _running(b):
             return {"ok": True, "msg": "Пакет уже идёт."}
         if not any(x["vdone"] < b["spec"]["variants"] for x in b["items"]):
+            if bid in _UNSAVED:
+                saved = dict(b, state="done", error=None, finished=time.time())
+                _save(saved)
+                _write_report(saved)
+                _gallery_meta(saved)
+                return {"ok": True, "msg": "Прогресс сохранён. Пакет готов."}
             raise gen.GenError("В этом пакете больше нечего делать.")
         for x in b["items"]:
             if x["status"] == "error":
                 x["status"] = "pending"          # ошибки пробуем ещё раз
-        b["resumed"] = (b.get("resumed") or 0) + 1
-        b["state"] = "queued"
-        _save(b)
+        _save(dict(b, resumed=(b.get("resumed") or 0) + 1, state="queued"))
     _launch(bid)
     return {"ok": True, "msg": "Продолжаю пакет."}
 
@@ -1136,11 +1195,13 @@ def remove(bid):
         cur = CUR["b"]
         if cur and cur["id"] == bid:
             raise gen.GenError("Пакет ещё идёт — сначала останови его.")
-    try:
-        os.remove(_state_path(bid))
-    except OSError:
-        pass
-    with BL:
+        p = _state_path(bid)
+        for path in (p, p + ".pending", p + ".tmp"):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+        _UNSAVED.pop(bid, None)
         _ALL["mt"] = None
     return {"ok": True, "msg": "Запись о пакете удалена (файлы результатов не тронуты)."}
 
@@ -1218,7 +1279,7 @@ def view(bid):
             if len(recent) >= 8:
                 break
         errs = [{"name": x["stem"] + x["ext"], "error": x["error"]} for x in items if x["status"] == "error"][-12:]
-        resumable = b["state"] in ("paused", "stopped") and any(x["vdone"] < V for x in items)
+        resumable = bid in _UNSAVED or (b["state"] in ("paused", "stopped") and any(x["vdone"] < V for x in items))
         j = CUR["j"] if (CUR["j"] and CUR["b"] and CUR["b"]["id"] == bid) else None
         out = {"ok": True, "id": b["id"], "state": b["state"], "kind": b["kind"], "title": b["title"], "units": b["units"],
                "spec": {k: s.get(k) for k in ("kind", "prompt", "negative", "engine", "variants", "color", "upscale",
@@ -1250,7 +1311,7 @@ def list_batches(limit=12):
                         "files": len(b["items"]), "units": b["units"], "done": done_u, "err": b["stats"].get("err", 0),
                         "prompt": (b["spec"].get("prompt") or "")[:90], "out_dir": b.get("out_dir"),
                         "error": b.get("error"),
-                        "resumable": b["state"] in ("paused", "stopped") and any(
+                        "resumable": b["id"] in _UNSAVED or b["state"] in ("paused", "stopped") and any(
                             x["vdone"] < b["spec"]["variants"] for x in b["items"])})
     return out
 
