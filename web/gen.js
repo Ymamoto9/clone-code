@@ -730,7 +730,10 @@ const Gen = (() => {
   }
 
   // Решения используют отдельный черновик, не меняя текст обычного конструктора.
-  let catalog, solution, description = "", loadingSolutions = false, variants = [];
+  let catalog, solution, loadingSolutions = false, variants = [];
+  // Только для текущего окна. Черновики не входят в параметры JSON v1.
+  const sceneDrafts = new Map();
+  const sceneText = p => sceneDrafts.get(p.id) ?? "";
   function canCreateSolution() {
     return S.schema?.comfy_installed !== false && S.schema?.engines.some(e => e.id === solution?.engine && e.available)
       && (solution.kind !== "edit" || S.photos.length > 0);
@@ -773,7 +776,7 @@ const Gen = (() => {
       const data = await api("x/ready/export", sp.solution);
       if (["queued", "running"].includes(S.job?.state)) throw Error("Дождись завершения текущей работы.");
       solution = data.parameters;
-      description = sp.description ?? sp.prompt ?? "";
+      sceneDrafts.set(solution.id, sp.description ?? "");
       switchTab("solutions");
       if (!replacePhoto && solution.kind === "edit" && sp.photos?.length) {
         const path = sp.photos[0];
@@ -789,7 +792,7 @@ const Gen = (() => {
     try {
       if (file.size > 32768) throw Error("Файл решения должен быть меньше 32 КБ.");
       const data = await api("x/ready/import", JSON.parse(await file.text()));
-      const restored = await restoreSolution({ solution: data.parameters, description });
+      const restored = await restoreSolution({ solution: data.parameters });
       if (restored && S.tutor) S.tutor.imported = true;
     } catch (e) { solutionError(e instanceof SyntaxError ? Error("Нужен файл решения JSON версии 1.") : e); }
   }
@@ -806,7 +809,7 @@ const Gen = (() => {
     const name = prompt("Название варианта", catalog.recipes[p.id].title);
     if (!name?.trim()) return;
     try {
-      await api("x/prompts/save", { name, kind: p.kind, engine: p.engine, prompt: description,
+      await api("x/prompts/save", { name, kind: p.kind, engine: p.engine, prompt: sceneText(p),
         opts: { solution: p } });
       await loadSolutions();
     } catch (e) { solutionError(e); }
@@ -850,7 +853,7 @@ const Gen = (() => {
       f.append(h("label", { class: "sol-range" }, "Сила изменения", h("input", { type: "range", min: 0, max: 100,
         value: p.strength, oninput: e => { p.strength = Number(e.target.value); value.textContent = p.strength + "%"; } }), value));
     }
-    const ta = textArea(() => description, v => { description = v; }, "Добавь детали своими словами", true);
+    const ta = textArea(() => sceneText(p), v => sceneDrafts.set(p.id, v), "Добавь детали своими словами", true);
     ta.maxLength = 1500;
     const options = h("div", { class: "sol-options" }, ta,
       h("small", null, "Пример · " + (p.id === "urban" && p.kind === "edit" ? "Герой фото на фоне небоскрёбов" : recipe.example)));
@@ -1133,7 +1136,7 @@ const Gen = (() => {
 
   /* ---------- запуск ---------- */
   function spec() {
-    if (S.tab === "solutions") return { solution: { ...solution }, description, kind: solution.kind,
+    if (S.tab === "solutions") return { solution: { ...solution }, description: sceneText(solution), kind: solution.kind,
       photos: solution.kind === "edit" ? S.photos.map(p => p.path) : [] };
     const base = { kind: S.tab, engine: S.engine, prompt: S.prompt.trim(), seed: S.seed ? Number(S.seed) : null, photos: S.photos.map(p => p.path), adult: S.adult };
     const e = eng() || {};
@@ -1899,7 +1902,7 @@ const Gen = (() => {
       { focus: "gen-form", title: "Выбери исходник", html: "Для боевика добавь фото или нажми «Взять кота из примера». Сила задаёт степень изменения. В аниме можно выбрать «По описанию» и перейти к деталям без фото.",
         check: () => !solution ? "Дождись загрузки решений." : solution.kind === "edit" && !S.photos.length ? "Добавь фото или выбери аниме по описанию." : null },
       { focus: "sol-options", title: "Собери сцену", html: "Выбери стиль, позу, план, свет и фон. Оставь «Авто» там, где нет предпочтений. Попробуй поменять только свет. Для Animagine подойдут короткие теги, например <b>city street, rain, sunset</b>.",
-        check: () => solution?.kind === "t2i" && !description.trim() ? "Введи описание сцены в поле над настройками." : null },
+        check: () => solution?.kind === "t2i" && !sceneText(solution).trim() ? "Введи описание сцены в поле над настройками." : null },
       { focus: "sol-engine", title: "Проверь модель", html: "Галочка означает, что модель есть на компьютере. Для отсутствующих показан размер загрузки. Зерно влияет на случайные детали. Оставь его прежним, чтобы сравнить настройки.",
         check: () => S.schema?.engines.some(e => e.id === solution?.engine && e.available) ? null : "Выбери модель с галочкой или пропусти запуск. Сохранить настройки можно без генерации." },
       { focus: "sol-create", title: "Создай кадр", html: "Нажми «Создать кадр» внизу формы и дождись результата. При первом запуске загрузка модели в память может занять несколько минут.", wait: true, check: () => jobCheck("Создать кадр") },
@@ -1910,7 +1913,7 @@ const Gen = (() => {
         check: () => variants.length ? null : "Сохрани хотя бы один вариант решения." },
       { focus: "sol-engine", title: "Передай настройки", html: "«Экспорт JSON» в форме сохраняет текущие параметры, под результатом — параметры той работы. В файле нет фото, путей, личного названия и свободного текста.",
         check: () => S.tutor.exported ? null : "Нажми «Экспорт JSON» для скачивания файла." },
-      { focus: "sol-example", title: "Открой файл решения", html: "Нажми «Импорт решения (.json)» и выбери файл. Настройки заменят текущие, фото нужно добавить заново. Проверь описание и наличие модели на этом компьютере.",
+      { focus: "sol-example", title: "Открой файл решения", html: "Нажми «Импорт решения (.json)» и выбери файл. Импорт заменит настройки и очистит фото и описание этой сцены. Добавь свой снимок или текст и проверь наличие модели.",
         check: () => S.tutor.imported ? null : "Выбери экспортированный JSON версии 1." },
     ] },
     { tab: "shoot", title: "Отбор съёмки", sub: "Папка, сетка, резкость и метки", steps: [

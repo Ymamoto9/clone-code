@@ -686,6 +686,8 @@ const GenExt = (() => {
       return;
     }
     const sp = Object.assign({}, t.opts || {}, { kind: t.kind, prompt: t.prompt, negative: t.negative, engine: t.engine || S.engine, adult: !!t.adult });
+    // У личного варианта в prompt хранится текст пользователя. В галерее там уже собранный запрос.
+    if (sp.solution) sp.description = t.prompt;
     Gen.applySpec(sp);
   }
 

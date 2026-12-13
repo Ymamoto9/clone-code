@@ -32,6 +32,15 @@ class Solutions(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(gen.GenError):
                 solutions.package(dict(self.p, **change))
 
+    def test_imported_action_uses_automatic_background(self):
+        parameters = solutions.package(self.p)["parameters"]
+        custom = solutions.prepare(dict(solution=parameters, description="Красный автомобиль"))
+        self.assertNotIn("rain-soaked city street", custom["prompt"])
+        for text in ("", "  "):
+            task = solutions.prepare(dict(solution=parameters, description=text))
+            self.assertIn("rain-soaked city street", task["prompt"])
+            self.assertNotIn("Красный автомобиль", task["prompt"])
+
     def test_repeat_edit(self):
         first = solutions.prepare(dict(solution=self.p, description="Под дождём", photos=["first.jpg"],
                                        localHeal=True, mask="unused", engine="unknown"))
