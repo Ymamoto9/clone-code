@@ -629,7 +629,7 @@ const GenExt = (() => {
       draft = { kind: "batch", prompt: b.prompt || "", negative: b.negative || "", engine: b.engine || "", batch: b, opts: {}, adult: S.adult };
     } else {
       const opts = {};
-      for (const k of ["ratio", "mp", "count", "seed", "steps", "cfg", "keep", "denoise", "magic", "maskRequired", "focusEdit", "recompose", "collage", "color", "topic"]) if (sp[k] != null) opts[k] = clone(sp[k]);
+      for (const k of ["ratio", "mp", "count", "seed", "steps", "cfg", "keep", "denoise", "magic", "maskRequired", "focusEdit", "recompose", "collage", "color", "topic", "civitai"]) if (sp[k] != null) opts[k] = clone(sp[k]);
       draft = { kind: sp.kind || S.tab, prompt: sp.prompt || "", negative: sp.negative || "", engine: sp.engine || S.engine, opts, batch: null, adult: !!sp.adult };
     }
     editPrompt(draft);
@@ -810,7 +810,7 @@ const GenExt = (() => {
     refresh(); loadCvWorks(false);
   }
   const CV_THEMES = [
-    ["all", "Все"], ["usable", "С промптом"], ["photo", "Реализм и фото"], ["anime", "Аниме и мультфильмы"],
+    ["all", "Все"], ["usable", "С промптом"], ["local", "Моя модель без LoRA"], ["photo", "Реализм и фото"], ["anime", "Аниме и мультфильмы"],
     ["fantasy", "Фэнтези и игры"], ["portrait", "Портреты"], ["nature", "Природа и архитектура"],
   ];
   const CV_THEME_RE = {
@@ -820,7 +820,11 @@ const GenExt = (() => {
     portrait: /portrait|face|woman|man|girl|boy|портрет|лицо/i,
     nature: /nature|forest|landscape|city|architecture|building|mountain|природ|лес|город|архитект/i,
   };
+  function cvLocal(w) {
+    return w.spec?.engine && Gen.enginesFor("t2i").some(e => e.id === w.spec.engine && e.available);
+  }
   function cvThemeMatch(w) {
+    if (X.cvTheme === "local") return cvLocal(w) && !w.has_lora && w.has_prompt;
     if (X.cvTheme === "usable") return !!w.has_prompt;
     return X.cvTheme === "all" || (CV_THEME_RE[X.cvTheme] || /./).test(`${w.base || ""} ${(w.spec || {}).prompt || ""}`);
   }
@@ -850,10 +854,13 @@ const GenExt = (() => {
         h("div", { class: "gx-template-body" }, h("b", null, `${w.username || "Civitai"} · #${w.id}`),
           h("p", null, w.has_prompt ? w.spec.prompt : "Промпт не опубликован — доступен только просмотр."),
           h("div", { class: "gx-template-tags" }, h("span", null, w.type === "video" ? "Видео" : "Картинка"), w.base ? h("span", null, w.base) : null, w.has_lora ? h("span", null, "Есть LoRA") : null),
+          w.spec?.kind === "t2i" ? h("small", null, cvLocal(w) ? "Модель автора доступна" : "На другой модели · результат изменится") : null,
           h("div", { class: "row" }, button("Подробнее", () => cvWorkDetail(w)),
             w.has_prompt ? button("▶ Применить", () => applyCvWork(w), "btn-gen") : null))));
     }
-    if (!visibleWorks.length) grid.append(h("div", { class: "note" }, "Работы не найдены. Попробуй другую тематику, тип или сортировку."));
+    if (!visibleWorks.length) grid.append(h("div", { class: "note" }, X.cvTheme === "local"
+      ? "Среди загруженных работ нет совпадений. В «Моделях» открой «Готовые работы» установленной версии."
+      : "Работы не найдены. Попробуй другую тематику, тип или сортировку."));
     f.append(grid);
     if (d.next_cursor) f.append(h("div", { class: "row gx-pager" }, button("Загрузить ещё", () => loadCvWorks(true), "btn-tutor", "", X.cvBusy)));
   }
@@ -891,8 +898,11 @@ const GenExt = (() => {
       modelBox.append(h("b", null, `Модель: ${m.name} · ${m.version_name}`),
         h("span", null, `${m.base} · ${m.installed ? "уже установлена" : fmtGB(m.size)}`),
         h("div", { class: "gx-fit " + fit.level }, fit.text));
+      if (m.installed && w.spec) {
+        w.spec.engine = m.engine_id;
+        if (w.spec.civitai) w.spec.civitai.engine = m.engine_id;
+      }
       if (m.installed) actions.prepend(button("✓ Выбрать эту модель", () => {
-        if (w.spec) w.spec.engine = m.engine_id;
         applyCvWork(w);
       }, "btn-gen"));
       else actions.prepend(button(fit.level === "no" ? "Модель не помещается" : `⬇ Скачать модель ${fmtGB(m.size)}`, async () => {
@@ -917,7 +927,7 @@ const GenExt = (() => {
   async function saveCvWork(w) {
     if (!w.spec) return;
     const opts = {};
-    for (const k of ["ratio", "mp", "seed", "steps", "cfg", "engine"]) if (w.spec[k] != null) opts[k] = w.spec[k];
+    for (const k of ["ratio", "mp", "seed", "steps", "cfg", "engine", "civitai"]) if (w.spec[k] != null) opts[k] = w.spec[k];
     try {
       await post("prompts/save", { name: `Civitai · ${w.username || "работа"} · #${w.id}`, kind: w.spec.kind,
         prompt: w.spec.prompt, negative: w.spec.negative || "", engine: w.spec.engine || S.engine, opts, adult: !!w.adult });

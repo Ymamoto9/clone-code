@@ -21,7 +21,9 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
   const u=new URL(r.request().url()),path=u.pathname;
   if(path.startsWith('/api/'))return r.fulfill({json:({
    '/api/gen/x/civitai/works':{items:['action-421.png','urban-421.png','ideogram-cat.jpg'].map((name,i)=>({
-     id:i+1,username:'Demo',thumb:'/demo/'+name,url:'/demo/'+name,type:'image',has_prompt:i!==2,spec:{prompt:i===1?'anime':'photo'}
+     id:i+1,username:'Demo',thumb:'/demo/'+name,url:'/demo/'+name,type:'image',has_prompt:i!==2,
+     spec:{kind:'t2i',prompt:i===1?'anime':'photo',engine:i===0?'ideogram':null,
+       civitai:{id:i+1,base:'SDXL',engine:i===0?'ideogram':null,lora:i===1}}
    }))},
    '/api/state':{model:'Qwen3-14B',features:{image:true},custom_models:[{name:'Qwen3-4B',path:'test.gguf'}]},'/api/model':{ok:true,mode:'custom:Qwen3-4B',msg:'ok'},'/api/sessions':[{name:'Мастерская',active:true,sessions:[{id:'one',title:'Приложение для заметок'},{id:'two',title:'Палитра для сайта'}]}],
    '/api/gen/x/models/catalog':{hw:{ram:16,vram:8},disk_free:10737418240,dir:'models',groups:[
@@ -103,6 +105,21 @@ if (folder) fs.mkdirSync(folder, {recursive:true});
    await p.waitForFunction(()=>Gen.S.formError==="Тест");
    return runs.at(-1);
  };
+ await click('.gen-tab[title="Шаблоны"]');
+ await p.getByText('Моя модель без LoRA',{exact:true}).click();
+ const cvCards=p.locator('.gx-cv-works article');
+ assert.equal(await cvCards.count(),1);
+ await p.getByText('Все',{exact:true}).first().click();
+ await p.evaluate(()=>Object.assign(Gen.S,{seed:"42",steps:"33",cfg:"8",count:3,magic:true,negative:"old"}));
+ await cvCards.nth(1).hover();
+ await cvCards.nth(1).locator('.btn-gen').click();
+ assert.match(await p.innerText('#cv-applied'),/LoRA автора не подключены/);
+ const imported=await submit();
+ assert.deepEqual([imported.prompt,imported.seed,imported.steps,imported.cfg,imported.magic,imported.count,imported.negative],
+                  ['anime',null,12,null,false,1,'']);
+ assert.equal(imported.civitai.id,2);
+ await click('#cv-applied button');
+ runs.length=0;
  await click('.gen-tab[title="По описанию"]');
  assert.equal(await p.locator('[data-topic=hentai]').count(),0);
  for(const id of ['people','animals','anime','poster','placard','landscape']){

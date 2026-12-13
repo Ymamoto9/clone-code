@@ -1303,6 +1303,35 @@ def _seed_of(spec):
     return int(s)
 
 
+def _template_sampler(source):
+    """Переносим только известные пары KSampler, без импорта чужих графов."""
+    name = str(source.get("sampler") or "").strip().lower()
+    schedule = str(source.get("scheduler") or "").strip().lower()
+    schedules = ("normal", "karras", "exponential", "simple", "sgm_uniform")
+    for suffix in schedules:
+        if name.endswith(" " + suffix):
+            name, schedule = name[:-len(suffix)-1], suffix
+            break
+    names = {"euler": "euler", "euler a": "euler_ancestral", "lms": "lms", "heun": "heun",
+             "dpm++ 2m": "dpmpp_2m", "dpm++ sde": "dpmpp_sde", "dpm++ 2m sde": "dpmpp_2m_sde",
+             "dpm++ 2s a": "dpmpp_2s_ancestral", "dpm++ 3m sde": "dpmpp_3m_sde"}
+    sampler = names.get(name, name)
+    if sampler in names.values() and schedule in ("", "automatic", *schedules):
+        return sampler, schedule if schedule in schedules else "normal"
+    return "euler_ancestral", "normal"
+
+
+def _template_size(source, eng, ratio, mp):
+    multiple = eng.get("multiple", 16)
+    limit = eng.get("max_mp")
+    w, h = source.get("width"), source.get("height")
+    if (source and ratio == source.get("ratio") and mp == source.get("mp")
+            and all(type(v) is int and multiple * 8 <= v <= 4096 and v % multiple == 0 for v in (w, h))
+            and 200000 <= w * h <= (limit or 2) * 1e6 and round(w * h / 1e6, 2) == mp):
+        return w, h
+    return fit_size(ratio or "1:1", mp, multiple, limit)
+
+
 def run_t2i(j, s):
     eng = engine_by_id(s.get("engine") or "ideogram")
     if "t2i" not in eng.get("caps", []):
@@ -1314,16 +1343,24 @@ def run_t2i(j, s):
         raise GenError("Напиши, что нарисовать.")
     count = max(1, min(4, int(s.get("count") or 1)))
     mp = float(s.get("mp") or eng.get("default_mp") or 1.0)
-    w, h = fit_size(s.get("ratio") or "1:1", mp, eng.get("multiple", 16), eng.get("max_mp"))
+    source = s.get("civitai") if isinstance(s.get("civitai"), dict) else {}
+    w, h = _template_size(source, eng, s.get("ratio"), mp)
     steps = max(4, min(60, int(s.get("steps") or eng.get("steps") or 28)))
+    if eng["family"] == "ideogram":
+        steps = 12
     cfgv = float(s.get("cfg") or eng.get("cfg") or 5.0) if eng.get("negative") and eng.get("cfg") else None
-    negative = (s.get("negative") or eng.get("default_negative") or "").strip() if eng.get("negative") else ""
+    default_negative = "" if source else eng.get("default_negative")
+    negative = (s.get("negative") or default_negative or "").strip() if eng.get("negative") else ""
     magic = bool(s.get("magic")) and bool(eng.get("magic"))
     seed = _seed_of(s)
     j["total"] = count
     j["spec"] = {"kind": "t2i", "engine": eng["id"], "prompt": prompt, "negative": negative, "ratio": s.get("ratio"),
                  "mp": mp, "count": count, "seed": seed, "steps": steps, "cfg": cfgv, "magic": magic, "w": w, "h": h,
                  "adult": bool(s.get("adult"))}
+    if source:
+        j["spec"]["civitai"] = source
+        if seed > 2**53 - 1:
+            j["spec"]["seed"] = str(seed)
     if isinstance(s.get("topic"), dict):
         j["spec"]["topic"] = s["topic"]
     if "solution" in s:
@@ -1352,6 +1389,10 @@ def run_t2i(j, s):
             load_nodes = ["3"]
         else:
             g, labels, sn, ss = graph_ckpt_t2i(eng, prompt, negative, w, h, sd, steps, cfgv or 5.0, prefix)
+            if source:
+                sampler, scheduler = _template_sampler(source)
+                g["7"]["inputs"].update(sampler_name=sampler, scheduler=scheduler)
+                j["spec"].update(sampler=sampler, scheduler=scheduler)
             load_nodes = ["3"]
         _set_text(j, "Вариант %d из %d — отправляю в ComfyUI…" % (i + 1, count))
         files, _cap = submit_and_wait(g, j, labels, sn, ss, load_nodes=load_nodes)

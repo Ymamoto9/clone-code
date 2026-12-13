@@ -156,7 +156,7 @@ def _normalize_model(model, adult=True, from_work=False):
                 "usage": _usage(model), "curated": model_id in CURATED_MODELS, "adult": bool(adult),
                 "file": filename, "rel": rel, "size": download["size"], "sha256": download["sha256"],
                 "downloadable": bool(download["sha256"] and download["size"]), "page": page,
-                "installed": os.path.isfile(path), "engine_id": "ckpt:" + filename if os.path.isfile(path) else None,
+                "installed": os.path.isfile(path), "engine_id": _checkpoint_engine(filename) if os.path.isfile(path) else None,
                 "download": download,
             }
     return None
@@ -217,15 +217,19 @@ def _ratio(width, height):
     return min(gen.RATIOS, key=lambda r: abs(ar - r[1] / r[2]))[0]
 
 
+def _checkpoint_engine(filename):
+    return next((e["id"] for e in gen.ENGINES if e.get("ckpt") == filename), "ckpt:" + filename)
+
+
 def _installed_engine(version_id):
     version = VERSIONS.get(str(version_id))
-    if version and version.get("installed"):
-        return version["engine_id"]
+    if version and version.get("file") and os.path.isfile(os.path.join(gen.models_dir(), "checkpoints", version["file"])):
+        return _checkpoint_engine(version["file"])
     for record in _registry().values():
         if int(record.get("version") or 0) == int(version_id or 0):
             path = os.path.join(gen.models_dir(), "checkpoints", record.get("file") or "")
             if os.path.isfile(path):
-                return "ckpt:" + record["file"]
+                return _checkpoint_engine(record["file"])
     return None
 
 
@@ -236,22 +240,32 @@ def _work(item, adult=True):
     meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
     prompt = str(meta.get("prompt") or "").strip()[:6000]
     negative = str(meta.get("negativePrompt") or "").strip()[:3000]
-    width = int(_number(item.get("width"), 0) or 0)
-    height = int(_number(item.get("height"), 0) or 0)
-    size = re.match(r"^(\d+)x(\d+)$", str(meta.get("Size") or ""))
+    width = int(_number(meta.get("width") or item.get("width"), 0) or 0)
+    height = int(_number(meta.get("height") or item.get("height"), 0) or 0)
+    size = re.fullmatch(r"(\d+)\s*[xX×]\s*(\d+)", str(meta.get("Size") or "").strip())
     if size:
         width, height = int(size.group(1)), int(size.group(2))
-    resources = meta.get("civitaiResources") if isinstance(meta.get("civitaiResources"), list) else []
-    checkpoint_ids = [r.get("modelVersionId") for r in resources if isinstance(r, dict) and str(r.get("type")).lower() == "checkpoint"]
-    if not checkpoint_ids:
-        checkpoint_ids = list(item.get("modelVersionIds") or [])[:1]
+    resources = [r for key in ("civitaiResources", "resources", "additionalResources")
+                 if isinstance(meta.get(key), list) for r in meta[key] if isinstance(r, dict)]
+    checkpoint_ids = [r["modelVersionId"] for r in resources if r.get("modelVersionId")
+                      and str(r.get("type")).lower() in ("checkpoint", "model")]
+    # Список без типов может начинаться с LoRA, сортировка по ID не означает приоритет.
+    ids = item.get("modelVersionIds") or []
+    if not checkpoint_ids and isinstance(ids, list) and len(ids) == 1 and not any(
+            r.get("modelVersionId") == ids[0] for r in resources):
+        checkpoint_ids = ids
     engine = _installed_engine(checkpoint_ids[0]) if checkpoint_ids else None
-    has_lora = any(isinstance(r, dict) and str(r.get("type")).lower() == "lora" for r in resources)
+    has_lora = any(str(r.get("type")).lower() in ("lora", "locon", "lycoris") for r in resources)
+    has_lora |= bool(re.search(r"<(?:lora|lyco):[^>]+>", prompt + " " + negative, re.I))
     steps = int(_number(meta.get("steps"), 0) or 0) or None
     cfg_value = _number(meta.get("cfgScale"))
     seed = meta.get("seed")
     try:
         seed = int(seed)
+        if not 0 <= seed < 2**64:
+            seed = None
+        elif seed > 2**53 - 1:
+            seed = str(seed)  # без округления при передаче через JavaScript
     except (TypeError, ValueError):
         seed = None
     kind = "video" if item.get("type") == "video" else "t2i"
@@ -263,10 +277,22 @@ def _work(item, adult=True):
     if has_lora:
         note = "В оригинале есть LoRA: Clone Code применит только текст и основные настройки, без LoRA."
     elif not engine:
-        note = "Модель оригинала не установлена: выбери совместимую модель перед запуском или скачай исходную версию ниже."
+        note = "Не удалось сопоставить модель автора с установленными. При выборе другой модели результат изменится."
     else:
-        note = "Модель подставлена; sampler и неизвестные поля метаданных остаются настройками Clone Code."
+        note = "Модель подставлена. Дополнительные этапы обработки автора не переносятся."
     image_id = int(item.get("id") or 0)
+    if kind == "t2i":
+        spec["civitai"] = {
+            "id": image_id, "base": str(item.get("baseModel") or meta.get("baseModel") or "")[:80],
+            "model": str(meta.get("Model") or "").replace("\\", "/").split("/")[-1][:120],
+            "engine": engine, "lora": has_lora, "seed_missing": seed is None,
+            "width": width, "height": height, "ratio": spec["ratio"], "mp": spec["mp"],
+            "sampler": str(meta.get("sampler") or "")[:80],
+            "scheduler": str(meta.get("scheduler") or meta.get("Schedule type") or "")[:40],
+            "inpaint": "Inpaint area" in meta or "Mask blur" in meta,
+            "upscale": bool(meta.get("Hires upscale") or meta.get("Hires upscaler")),
+        }
+        spec["civitai"]["local_sampler"] = " / ".join(gen._template_sampler(spec["civitai"]))
     thumb = item.get("thumbnail")
     return {"id": image_id, "type": item.get("type") or "image", "url": item.get("url"),
             "thumb": (thumb or {}).get("url") if isinstance(thumb, dict) else item.get("url"),

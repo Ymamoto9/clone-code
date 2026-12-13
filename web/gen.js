@@ -314,7 +314,7 @@ const Gen = (() => {
     for (const e of list) {
       const card = h("button", { disabled: !e.available, class: "eng" + (S.engine === e.id ? " on" : "") + (e.available ? "" : " off"), type: "button",
         title: e.available ? e.best : "Не хватает файлов: " + (e.missing || []).join(", "),
-        onclick: e.available ? () => { S.engine = e.id; S.mp = null; renderForm(); } : null },
+        onclick: e.available ? () => { S.engine = e.id; if (cap !== "t2i" || !S.civitai) S.mp = null; renderForm(); } : null },
         h("span", { class: "e-style" }, e.style || ""),
         h("b", null, e.name),
         !e.available ? h("small", { class: "model-missing" }, "Не установлена") : null,
@@ -641,6 +641,7 @@ const Gen = (() => {
       const optsMp = [];
       optsMp.push([e.default_mp || 1, `Обычное — ${e.default_mp || 1} Мп (быстро)`]);
       if (e.max_mp && e.max_mp !== e.default_mp) optsMp.push([e.max_mp, `Для печати — ${e.max_mp} Мп (медленнее)`]);
+      if (!optsMp.some(([v]) => v === mpVal)) optsMp.push([mpVal, `Из шаблона — ${mpVal} Мп`]);
       for (const [v, l] of optsMp) { const o = h("option", { value: String(v) }, l); if (Math.abs(v - mpVal) < 0.01) o.selected = true; sel.append(o); }
       sel.onchange = () => { S.mp = parseFloat(sel.value); };
       row.append(h("label", null, "Детализация:"), sel);
@@ -664,7 +665,7 @@ const Gen = (() => {
   function blockNegative(num) {
     const e = eng() || {};
     const supported = !!e.negative;
-    const area = textArea(() => supported ? (S.negative || e.default_negative || "") : "", v => { S.negative = v; },
+    const area = textArea(() => supported ? (S.negative || (S.tab === "t2i" && S.civitai ? "" : e.default_negative) || "") : "", v => { S.negative = v; },
       supported ? "Напр.: watermark, text, blurry, bad hands" : "У выбранной модели негативного промпта нет", false);
     area.disabled = !supported;
     return block("gb-negative", num, "🚫", "Негативный промпт", supported ? "что не должно попасть в результат" : "выбранная модель его не использует", area,
@@ -680,7 +681,7 @@ const Gen = (() => {
     const e = eng() || {};
     const body = h("div", { class: "gb-body" });
     const row = h("div", { class: "row" });
-    if (e.steps) {
+    if (e.steps && e.family !== "ideogram") {
       const st = h("input", { class: "gt sm", style: "width:6rem", placeholder: String(e.steps), inputmode: "numeric", title: "Шагов рисования. Больше — чуть тщательнее и дольше. По умолчанию " + e.steps });
       st.value = S.steps; st.addEventListener("input", () => { S.steps = st.value.trim(); });
       row.append(h("label", { title: "Сколько «проходов» делает модель от шума к картинке" }, "Шаги:"), st);
@@ -880,9 +881,29 @@ const Gen = (() => {
   }
 
   /* ---- вкладка: картинка по описанию ---- */
+  function templateNotice(c, e) {
+    const same = c.engine && c.engine === e.id && e.available;
+    const origin = [c.base, c.model].filter(Boolean).join(" · ") || "модель не указана";
+    const notes = [];
+    if (c.lora) notes.push("LoRA автора не подключены.");
+    if (c.inpaint) notes.push("Для оригинала использовалась маска.");
+    if (c.upscale) notes.push("Увеличение изображения не повторяется.");
+    if (c.seed_missing) notes.push("Автор не указал зерно.");
+    if (e.family === "ideogram") notes.push("Ideogram использует Euler, 12 шагов, без CFG и негативного промпта.");
+    else if (e.family === "sdxl") notes.push(`Сэмплер автора — ${[c.sampler,c.scheduler].filter(Boolean).join(" / ") || "не указан"}. Здесь — ${c.local_sampler || "по умолчанию"}.`);
+    else notes.push("Сэмплер задаёт выбранная модель.");
+    if (S.mp > e.max_mp) notes.push(`Размер ограничен до ${e.max_mp} Мп.`);
+    return h("div", { class: "gb", id: "cv-applied" },
+      h("b", null, same ? "Модель автора выбрана" : "Приблизительный результат · модель автора не подтверждена"),
+      h("div", null, `Civitai #${c.id} · ${origin} → ${e.name || "выбери модель"}`),
+      h("div", null, notes.join(" ")),
+      h("button", { type:"button", class:"btn-sm", onclick: () => { S.civitai = null; renderForm(); } }, "Отключить размер и сэмплер автора"));
+  }
+
   function formT2i(f, next) {
-    f.append(blockEngine(next(), "t2i"));
     const e = eng() || {};
+    if (S.civitai) f.append(templateNotice(S.civitai, e));
+    f.append(blockEngine(next(), "t2i"));
     const anime = e.family === "sdxl";
     const placeholder = S.adult ? (anime ? PLACEHOLDER_T2I_ANIME_ADULT : PLACEHOLDER_T2I_ADULT) : (anime ? PLACEHOLDER_T2I_ANIME : PLACEHOLDER_T2I);
     const area = textArea(() => S.prompt, v => { S.prompt = v; }, placeholder);
@@ -1104,6 +1125,11 @@ const Gen = (() => {
     const base = { kind: S.tab, engine: S.engine, prompt: S.prompt.trim(), seed: S.seed ? Number(S.seed) : null, photos: S.photos.map(p => p.path), adult: S.adult };
     const e = eng() || {};
     if (S.tab === "t2i") Object.assign(base, { ratio: S.ratio, mp: S.mp == null ? (e.default_mp || 1) : S.mp, count: S.count, negative: S.negative, magic: S.magic, steps: S.steps || null, cfg: S.cfg || null });
+    if (S.tab === "t2i" && S.civitai) {
+      base.civitai = S.civitai;
+      if (S.seed && !Number.isSafeInteger(Number(S.seed))) base.seed = S.seed;
+      if (e.family === "ideogram") Object.assign(base, {steps:12, cfg:null});
+    }
     if (S.tab === "edit") Object.assign(base, { magic: S.magicEdit, keep: S.keep, denoise: S.denoise, negative: S.negative, steps: S.steps || null,
       focusEdit:S.focusEdit !== false, recompose:!!S.recompose && !S.maskUsed,
       mask: S.maskUsed && S.editMask ? S.editMask : null, maskRequired:S.maskRequired || S.maskUsed || /^поменяй одежду на/i.test(base.prompt), localHeal: S.localHeal });
@@ -1624,8 +1650,14 @@ const Gen = (() => {
     if (sp.kind === "batch" && window.GenExt) { GenExt.applyBatchSpec(sp.batch || {}); return; }
     if (window.GenExt && GenExt._state) GenExt._state.batchOpen = false;
     S.tab = sp.kind || S.tab; S.job = null; S.view = null;
+    S.civitai = sp.kind === "t2i" ? sp.civitai || null : null;
+    if (S.civitai) {
+      Object.assign(S, { seed:"", steps:"", cfg:"", count:1, magic:false, mp:null, ratio:"1:1", negative:"", formError:"" });
+      $("gen-form").scrollTop = 0;
+    }
     if (sp.engine) S.engine = sp.engine;
     ensureEngine();
+    if (S.civitai && !eng()?.available) S.engine = enginesFor("t2i").find(e => e.available)?.id || S.engine;
     const cap = S.tab === "t2i" ? "t2i" : (S.tab === "edit" ? "edit" : null);
     if (cap && S.schema && !enginesFor(cap).some(e => e.id === S.engine)) S.engine = (enginesFor(cap).find(e => e.available) || enginesFor(cap)[0] || {}).id || S.engine;
     if (cap) GenTopics.restore(S,sp,eng()?.family);

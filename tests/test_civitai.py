@@ -223,6 +223,45 @@ class CivitaiTest(unittest.TestCase):
         self.assertTrue(data["item"]["downloadable"])
         self.assertFalse(data["item"]["adult"])
 
+    def test_template_sources_and_ambiguous_version(self):
+        raw = {"id": 123, "modelVersionIds": [9, 3], "width": 2048, "height": 2048,
+               "meta": {"prompt": "forest", "width": 832, "height": 1216, "seed": 2**63 + 1,
+                        "resources": [{"type": "LoRA"}], "Hires upscale": 2, "Mask blur": 4}}
+        work = gencivitai._work(raw, False)
+        self.assertEqual(work["version_id"], 0)
+        self.assertEqual(work["spec"]["seed"], str(2**63 + 1))
+        source = work["spec"]["civitai"]
+        self.assertTrue(source["inpaint"] and source["upscale"] and source["lora"])
+        self.assertEqual((source["width"], source["height"]), (832, 1216))
+        raw["meta"] = {"prompt": "cat <lora:style:0.6>", "seed": -1}
+        work = gencivitai._work(raw, False)
+        self.assertTrue(work["has_lora"])
+        self.assertIsNone(work["spec"]["seed"])
+
+    def test_template_graph_and_size_limits(self):
+        spec = gencivitai._work({"id": 10, "meta": {"prompt": "lake", "Size": "896x1216",
+                                "sampler": "DPM++ 2M SDE Karras", "steps": 28, "seed": 0}}, False)["spec"]
+        source = spec["civitai"]
+        engine = dict(gen.engine_by_id("animagine"), available=True, max_mp=1.2)
+        with mock.patch.object(gen, "engine_by_id", return_value=engine), \
+                mock.patch.object(gen, "ensure_comfy"), mock.patch.object(gen, "free_llm"), \
+                mock.patch.object(gen, "_unload_other_family"), mock.patch.object(gen, "_collect"), \
+                mock.patch.object(gen, "submit_and_wait", return_value=([], None)) as submit:
+            job = gen.new_job("t2i", "test")
+            gen.run_t2i(job, spec)
+        graph = submit.call_args.args[0]
+        self.assertEqual(graph["5"]["inputs"]["text"], "")
+        self.assertEqual(graph["7"]["inputs"]["sampler_name"], "dpmpp_2m_sde")
+        self.assertEqual(graph["7"]["inputs"]["scheduler"], "karras")
+        self.assertEqual(graph["7"]["inputs"]["seed"], 0)
+        self.assertEqual((job["spec"]["w"], job["spec"]["h"]), (896, 1216))
+        self.assertEqual(gen._template_sampler({"sampler": "unknown"}), ("euler_ancestral", "normal"))
+        for ratio, mp in [("1:1", spec["mp"]), ("3:4", 0.6)]:
+            self.assertEqual(gen._template_size(source, engine, ratio, mp),
+                             gen.fit_size(ratio, mp, engine["multiple"], engine["max_mp"]))
+        self.assertEqual(gen._template_size(dict(source, width=99999), engine, "3:4", spec["mp"]),
+                         gen.fit_size("3:4", spec["mp"], engine["multiple"], engine["max_mp"]))
+
     def test_static_ui_and_ci_cover_the_extension(self):
         with open(os.path.join(ROOT, "web", "gen_ext.js"), encoding="utf-8") as f:
             js = f.read()
