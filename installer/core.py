@@ -39,6 +39,7 @@ VIDEO_NODES = models.MODEL_BY_ID["wan22_i2v"]["nodes"]
 # Что копируется из репозитория в папку установки (иначе — только отслеживаемые git файлы)
 PAYLOAD_DIRS = ["klod", "web"]
 PAYLOAD_FILES = ["klod.py", "requirements.txt", "README.md", "LICENSE", "config.example.json",
+                 "prompt_lab/__init__.py", "prompt_lab/prompt_builder.py", "prompt_lab/slider_prompts.json",
                  "icon.ico", "icon.png", "icon_tg.ico", "icon_tg.png", "CloneCode.bat", "CloneCode Telegram.bat",
                  "installer/catalog.py", "installer/catalog.json", "installer/core.py", "installer/models.py",
                  "installer/facts.json", "installer/tasks.py", "installer/bin/7zr.exe"]

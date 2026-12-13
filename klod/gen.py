@@ -1333,6 +1333,9 @@ def _template_size(source, eng, ratio, mp):
 
 
 def run_t2i(j, s):
+    if "lab" in s:
+        from . import genlab
+        s = genlab.prepare(s)
     eng = engine_by_id(s.get("engine") or "ideogram")
     if "t2i" not in eng.get("caps", []):
         raise GenError("Модель «%s» не рисует по описанию — выбери другую в блоке «Модель»." % eng["name"])
@@ -1344,7 +1347,10 @@ def run_t2i(j, s):
     count = max(1, min(4, int(s.get("count") or 1)))
     mp = float(s.get("mp") or eng.get("default_mp") or 1.0)
     source = s.get("civitai") if isinstance(s.get("civitai"), dict) else {}
-    w, h = _template_size(source, eng, s.get("ratio"), mp)
+    if "lab" in s:
+        w, h = s["settings"]["width"], s["settings"]["height"]
+    else:
+        w, h = _template_size(source, eng, s.get("ratio"), mp)
     steps = max(4, min(60, int(s.get("steps") or eng.get("steps") or 28)))
     if eng["family"] == "ideogram":
         steps = 12
@@ -1357,6 +1363,8 @@ def run_t2i(j, s):
     j["spec"] = {"kind": "t2i", "engine": eng["id"], "prompt": prompt, "negative": negative, "ratio": s.get("ratio"),
                  "mp": mp, "count": count, "seed": seed, "steps": steps, "cfg": cfgv, "magic": magic, "w": w, "h": h,
                  "adult": bool(s.get("adult"))}
+    if "lab" in s:
+        j["spec"].update(lab=s["lab"], settings=s["settings"])
     if source:
         j["spec"]["civitai"] = source
         if seed > 2**53 - 1:
@@ -1389,8 +1397,8 @@ def run_t2i(j, s):
             load_nodes = ["3"]
         else:
             g, labels, sn, ss = graph_ckpt_t2i(eng, prompt, negative, w, h, sd, steps, cfgv or 5.0, prefix)
-            if source:
-                sampler, scheduler = _template_sampler(source)
+            if source or "lab" in s:
+                sampler, scheduler = _template_sampler(source or s["settings"])
                 g["7"]["inputs"].update(sampler_name=sampler, scheduler=scheduler)
                 j["spec"].update(sampler=sampler, scheduler=scheduler)
             load_nodes = ["3"]
@@ -1671,6 +1679,9 @@ def validate(spec):
 
 def run(spec):
     """Создать задачу по описанию из интерфейса и запустить в фоне. Возвращает id."""
+    if isinstance(spec, dict) and "lab" in spec:
+        from . import genlab
+        spec = genlab.prepare(spec)
     if isinstance(spec, dict) and "solution" in spec:
         from . import gensolutions
         spec = gensolutions.prepare(spec)

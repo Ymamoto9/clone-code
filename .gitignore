@@ -22,6 +22,9 @@ PRIVATE_PRODUCT_VISION.md
 /PRIVATE_*.md
 
 # Python
+/prompt_lab/output/
+/prompt_lab/matrix_plan.json
+/prompt_lab/CODEX_HANDOFF.md
 .venv/
 __pycache__/
 *.pyc

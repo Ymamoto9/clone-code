@@ -400,6 +400,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith(("/vendor/", "/demo/")) or path in ("/style.css", "/workspace.css", "/app.js", "/gen.js", "/gen.css",
                                                                    "/gen_ext.js", "/gen_ext.css", "/gen_shoot.js", "/gen_shoot.css",
                                                                    "/gen_editor.js", "/gen_editor.css", "/gen_topics.js", "/gen_topics.css",
+                                                                   "/gen_lab.js", "/gen_lab.css",
                                                                    "/feedback.js", "/feedback.css"):
             fp = os.path.normpath(os.path.join(WEB_DIR, path.lstrip("/")))
             if not fp.startswith(WEB_DIR) or not os.path.isfile(fp):

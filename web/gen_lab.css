@@ -1,0 +1,27 @@
+.lab { max-width:46rem; margin:auto; font-size:.88rem; line-height:1.45; overflow-wrap:anywhere }
+.lab .gb { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
+.lab-grid,.lab-styles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr)); gap:12px }
+.lab-field:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; min-width:0 }
+.lab-field label,.lab-row label { color:var(--muted); font-size:.82rem }
+.lab-field:has(.lab-styles) { grid-template-columns:minmax(0,1fr) }
+.lab :is(input,select) { font:inherit; min-width:0; max-width:100%; box-sizing:border-box }
+.lab :is(input[type=number],select) { border:1px solid var(--border); background:var(--bg); color:var(--text); border-radius:8px; padding:8px }
+.lab :is(select,input[type=range],.lab-styles) { grid-column:1/-1; width:100%; margin:0 }
+.lab input[type=range] { height:26px }
+.lab input[type=number] { width:5.5rem }
+.lab output { max-width:8rem; color:var(--accent); text-align:right; font-size:.8rem }
+.lab .lab-styles { grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr)); gap:8px; max-height:330px; overflow:auto; padding:4px; box-sizing:border-box }
+.lab-styles button { display:flex; flex-direction:column; align-items:stretch; gap:6px; background:var(--bg); color:var(--text); font:inherit; font-size:.77rem; padding:4px 4px 8px; border:2px solid transparent; border-radius:10px; cursor:pointer }
+.lab-styles button:hover { border-color:var(--muted) }
+.lab-styles [aria-pressed=true] { border-color:var(--accent); background:var(--selected) }
+.lab-art { aspect-ratio:208/304; border-radius:6px; background:radial-gradient(circle at 65% 32%,#fff5cf 0 11%,transparent 12%), linear-gradient(147deg,transparent 58%,hsl(var(--h) 40% 24%) 59%),linear-gradient(222deg,transparent 50%,hsl(var(--h) 59% 45%) 51%),linear-gradient(hsl(var(--h) 70% 66%),#ffe9c8) }
+.lab-example { background:url("/api/gen/x/lab/styles") no-repeat; background-size:500% 455.26316% }
+.lab-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+.lab #lab-seed { width:11rem; flex:1 1 9rem }
+.lab summary { color:var(--accent); cursor:pointer }
+.lab-warn:not(:empty) { color:var(--warn); padding:6px 0 }
+.lab-warn:empty { display:none }
+.lab-actions { position:sticky; bottom:-24px; padding:10px 0; background:var(--bg); border-top:1px solid var(--border); z-index:2 }
+.lab-actions button { width:100% }
+.lab :focus-visible { outline:2px solid var(--ok); outline-offset:2px }
+@media(max-width:900px) { .lab-actions { bottom:0 } }

@@ -129,7 +129,7 @@ const GenTopics = (() => {
     S.prompt = t.text;
   }
 
-  function panel(S,h,area,family) {
+  function panel(S,h,area,family,openLab) {
     if (S.refine) return null;
     const mode = S.tab;
     const root = h("div",{class:"topic-panel"});
@@ -137,6 +137,7 @@ const GenTopics = (() => {
     const originalPlaceholder = area.placeholder;
     const tabs = h("div",{class:"topic-tabs",role:"group","aria-label":"Тема изображения"});
     const body = h("div");
+    if (openLab) root.append(h("button",{type:"button",class:"chip",onclick:openLab},"Конструктор · без ручного промпта"));
     root.append(tabs,body);
     let update;
     function draw() {

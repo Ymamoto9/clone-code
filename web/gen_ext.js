@@ -629,6 +629,7 @@ const GenExt = (() => {
       draft = { kind: "batch", prompt: b.prompt || "", negative: b.negative || "", engine: b.engine || "", batch: b, opts: {}, adult: S.adult };
     } else {
       const opts = {};
+      if (sp.lab) opts.lab = clone(sp.lab);
       for (const k of ["ratio", "mp", "count", "seed", "steps", "cfg", "keep", "denoise", "magic", "maskRequired", "focusEdit", "recompose", "collage", "color", "topic", "civitai"]) if (sp[k] != null) opts[k] = clone(sp[k]);
       draft = { kind: sp.kind || S.tab, prompt: sp.prompt || "", negative: sp.negative || "", engine: sp.engine || S.engine, opts, batch: null, adult: !!sp.adult };
     }
@@ -645,6 +646,11 @@ const GenExt = (() => {
     const engine = select(t.engine || S.engine, engines, () => {});
     const opts = h("textarea", { class: "gt gx-json", rows: 4, spellcheck: "false", title: "Необязательно: JSON настроек, например {\"ratio\":\"1:1\",\"seed\":42}" });
     opts.value = JSON.stringify(t.opts || {}, null, 1);
+    if (t.opts?.lab) {
+      kind.disabled = engine.disabled = true;
+      prompt.readOnly = negative.readOnly = opts.readOnly = true;
+      box.append(h("p", {class:"note"}, "Параметры меняются в Конструкторе. Примени шаблон, внеси изменения и сохрани новую версию."));
+    }
     box.append(h("label", { class: "gx-field" }, h("b", null, "Твоё имя шаблона"), name),
       h("div", { class: "row" }, h("label", null, "Вкладка:"), kind, h("label", null, "Модель:"), engine),
       h("label", { class: "gx-field" }, h("b", null, "Промпт"), prompt),

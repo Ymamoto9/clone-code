@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "id": "clone-code-visual-sliders",
+  "title": "Визуальный конструктор персонажей",
+  "defaults": {
+    "character_preset": "custom",
+    "age": 28,
+    "gender": "female",
+    "body": "average",
+    "pose": "standing_front",
+    "location": "studio_white",
+    "species": "human",
+    "ethnicity": "auto",
+    "breast": "medium",
+    "penis": "average",
+    "skin": "light",
+    "style": "neon_veil_gloss",
+    "content_mode": "safe",
+    "outfit": "casual"
+  },
+  "warnings": {
+    "nsfw": "NSFW предназначен только для взрослых персонажей. Создание сексуализированного детского контента неэтично и незаконно."
+  },
+  "quality": {
+    "face": "perfect face, detailed face, beautiful detailed eyes, symmetrical face",
+    "tags": "masterpiece, best quality, absurdres, ultra-detailed",
+    "negative": "worst quality, low quality, jpeg artifacts, deformed, bad anatomy, bad hands, extra fingers, extra limbs, deformed face, ugly face, mutated face, disfigured, asymmetric eyes, cross-eyed, bad face, broken face, extra faces, melted face, multiple people, multiple views, cropped, out of frame, watermark, signature, text",
+    "negative_safe_extra": "nsfw, nude, explicit, suggestive, cleavage, shirtless, bare chest, bare shoulders, lingerie, underwear, see-through clothing",
+    "negative_nsfw_extra": "child, minor, underage, loli, shota, mutated genitals, deformed genitals, extra genitals"
+  },
+  "controls": {
+    "age": {
+      "type": "range",
+      "label": "Возраст",
+      "min": 0,
+      "max": 999,
+      "step": 1,
+      "unit": "лет",
+      "nsfw_min": 18,
+      "description": "В обычном режиме 0–999. Для людей и гуманоидов в NSFW только 18–999; для негуманоидных предметов и существ возраст является метаданными."
+    },
+    "gender": {
+      "type": "select",
+      "label": "Пол",
+      "options": [
+        {"id": "female", "label": "Женский", "prompt": "1girl, solo, adult female", "prompt_minor": "1girl, solo", "natural_prompt": "one female character"},
+        {"id": "male", "label": "Мужской", "prompt": "1man, solo, adult male", "prompt_minor": "1boy, solo", "natural_prompt": "one male character"},
+        {"id": "intersex", "label": "Интерсекс", "prompt": "1girl, solo, adult intersex woman", "prompt_minor": "1child, solo", "natural_prompt": "one intersex character"}
+      ]
+    },
+    "body": {
+      "type": "slider",
+      "label": "Телосложение",
+      "options": [
+        {"id": "very_slim", "label": "Очень худое", "prompt": "very slim build, slender"},
+        {"id": "slim", "label": "Худое", "prompt": "slim build, slender"},
+        {"id": "athletic", "label": "Спортивное", "prompt": "athletic build, toned"},
+        {"id": "average", "label": "Среднее", "prompt": "average build"},
+        {"id": "curvy", "label": "Фигуристое", "prompt": "curvy build, wide hips", "prompt_male": "broad-shouldered sturdy build"},
+        {"id": "full", "label": "Полное", "prompt": "full-figured build, plus size", "prompt_male": "heavyset build"},
+        {"id": "very_full", "label": "Очень полное", "prompt": "very full-figured build, bbw", "prompt_male": "very heavyset build"}
+      ]
+    },
+    "pose": {
+      "type": "select",
+      "label": "Поза",
+      "options": [
+        {"id": "standing_front", "label": "Стоя, фронт", "prompt": "standing, front view, full body, arms at sides"},
+        {"id": "t_pose", "label": "T-поза", "prompt": "t-pose, arms straight out to sides, standing, front view, full body"},
+        {"id": "side", "label": "Стоя, профиль", "prompt": "standing, side view, profile, full body"},
+        {"id": "back", "label": "Со спины", "prompt": "standing, from behind, rear view, full body, looking over shoulder"},
+        {"id": "portrait", "label": "Портрет", "prompt": "upper body portrait, front view, looking at viewer"},
+        {"id": "sitting", "label": "Сидя", "prompt": "sitting on a chair, relaxed pose, full body"},
+        {"id": "walking", "label": "В шаге", "prompt": "walking toward viewer, natural walking pose, full body"},
+        {"id": "leaning_wall", "label": "У стены", "prompt": "leaning against a wall, relaxed pose, full body"},
+        {"id": "hands_hips", "label": "Руки на поясе", "prompt": "standing, hands on hips, confident pose, full body"},
+        {"id": "arms_crossed", "label": "Руки скрещены", "prompt": "standing, arms crossed, front view, full body"},
+        {"id": "kneeling", "label": "На коленях", "prompt": "kneeling, upright posture, full body"},
+        {"id": "reclining", "label": "Полулёжа", "prompt": "reclining comfortably, relaxed pose, full body"},
+        {"id": "dancing", "label": "Танец", "prompt": "dancing, dynamic balanced pose, full body"},
+        {"id": "running", "label": "Бег", "prompt": "running, dynamic action pose, full body"},
+        {"id": "jumping", "label": "Прыжок", "prompt": "jumping, dynamic action pose, full body"},
+        {"id": "three_quarter", "label": "Три четверти", "prompt": "standing, three-quarter view, full body, looking at viewer"}
+      ]
+    },
+    "location": {
+      "type": "select",
+      "label": "Локация",
+      "options": [
+        {"id": "studio_white", "label": "Белая студия", "prompt": "simple background, white background, soft studio lighting"},
+        {"id": "rain_cafe", "label": "Кафе под дождём", "prompt": "cozy cafe interior, rain outside the window, warm ambient light"},
+        {"id": "library", "label": "Библиотека", "prompt": "old library interior, wooden bookshelves, warm reading lights"},
+        {"id": "cozy_bedroom", "label": "Уютная спальня", "prompt": "cozy bedroom interior, soft window light"},
+        {"id": "luxury_bedroom", "label": "Люкс-спальня", "prompt": "luxury hotel bedroom, elegant interior, warm cinematic lighting"},
+        {"id": "office", "label": "Ночной офис", "prompt": "modern office interior at night, city lights through windows"},
+        {"id": "museum", "label": "Музей", "prompt": "night museum interior, art exhibits, dramatic spotlights"},
+        {"id": "forest", "label": "Лес", "prompt": "lush forest, soft daylight through leaves"},
+        {"id": "moon_forest", "label": "Лунный лес", "prompt": "moonlit forest, cool night atmosphere, volumetric moonlight"},
+        {"id": "grotto", "label": "Хрустальный грот", "prompt": "crystal grotto, glowing crystals, reflected blue light"},
+        {"id": "beach", "label": "Пляж на закате", "prompt": "sunset beach, ocean waves, golden hour"},
+        {"id": "onsen", "label": "Горячий источник", "prompt": "traditional japanese onsen, steam, stone and wood, fully clothed"},
+        {"id": "meadow", "label": "Луг для пикника", "prompt": "sunny meadow picnic, wildflowers, soft daylight"},
+        {"id": "arcade", "label": "Ретро-аркада", "prompt": "retro arcade interior, neon signs, colorful ambient light"},
+        {"id": "billiards", "label": "Бильярд-клуб", "prompt": "stylish billiard club, green billiard table, warm pendant lights"},
+        {"id": "night_city", "label": "Ночной город", "prompt": "night city street, neon lights, cinematic bokeh"},
+        {"id": "rooftop", "label": "Крыша", "prompt": "city rooftop at blue hour, skyline background"},
+        {"id": "balcony", "label": "Балкон", "prompt": "apartment balcony, evening city view, soft rim light"}
+      ]
+    },
+    "species": {
+      "type": "select",
+      "label": "Раса / вид",
+      "options": [
+        {"id": "human", "label": "Человек", "prompt": "human"},
+        {"id": "elf", "label": "Эльф", "prompt": "elf, pointy ears, elegant fantasy features"},
+        {"id": "dark_elf", "label": "Тёмный эльф", "prompt": "dark elf, pointy ears, elegant fantasy features"},
+        {"id": "lizard", "label": "Ящер", "prompt": "humanoid lizard, reptilian face, lizard tail, clawed hands, scales", "skin_prompts": ["very light green scales", "light green scales", "green scales", "rich green scales", "deep green scales", "dark green scales", "very dark green scales"]},
+        {"id": "catfolk", "label": "Кото-человек", "prompt": "catfolk, cat ears, cat tail, humanoid"},
+        {"id": "demon", "label": "Демон", "prompt": "demon, curved horns, pointed tail, humanoid", "skin_prompts": ["pale crimson skin", "light red skin", "red skin", "deep red skin", "burgundy skin", "dark burgundy skin", "very dark burgundy skin"]},
+        {"id": "vampire", "label": "Вампир", "prompt": "vampire, subtle fangs, elegant gothic features"},
+        {"id": "android", "label": "Андроид", "prompt": "humanoid android, subtle mechanical details, synthetic skin"},
+        {"id": "fairy", "label": "Фея", "prompt": "fairy, translucent wings, delicate fantasy features"},
+        {"id": "orc", "label": "Орк", "prompt": "orc, small tusks, strong fantasy features", "skin_prompts": ["pale sage skin", "light olive green skin", "olive green skin", "green skin", "deep green skin", "dark green skin", "very dark green skin"]},
+        {"id": "mermaid", "label": "Русалка / русал", "prompt": "mermaid, iridescent fish tail, fins, fantasy aquatic humanoid"},
+        {"id": "slime", "label": "Гуманоидная слизь", "prompt": "humanoid slime creature, translucent gelatinous body, fantasy creature", "skin_prompts": ["translucent pearl slime", "translucent aqua slime", "translucent green slime", "translucent blue slime", "translucent violet slime", "translucent purple slime", "translucent dark purple slime"]},
+        {"id": "slime_blob", "label": "Бесформенная слизь", "humanoid": false, "age_relevance": false, "prompt": "amorphous slime blob, non-humanoid, no human features, no childlike features", "skin_prompts": ["translucent pearl slime", "translucent aqua slime", "translucent green slime", "translucent blue slime", "translucent violet slime", "translucent purple slime", "translucent dark purple slime"]},
+        {"id": "rock", "label": "Камень / кристалл", "humanoid": false, "age_relevance": false, "prompt": "sentient rock, crystalline mineral creature, non-humanoid, no human features, no childlike features", "skin_prompts": ["white quartz", "light gray stone", "green mineral", "blue crystal", "violet crystal", "dark purple mineral", "black obsidian"]},
+        {"id": "angel", "label": "Ангел", "prompt": "angel, large feathered wings, serene expression"}
+      ]
+    },
+    "ethnicity": {
+      "type": "select",
+      "label": "Этническая принадлежность",
+      "options": [
+        {"id": "auto", "label": "Авто", "prompt": ""},
+        {"id": "east_asian", "label": "Восточная Азия", "prompt": "East Asian"},
+        {"id": "southeast_asian", "label": "Юго-Восточная Азия", "prompt": "Southeast Asian"},
+        {"id": "south_asian", "label": "Южная Азия", "prompt": "South Asian"},
+        {"id": "european", "label": "Европа", "prompt": "European"},
+        {"id": "african", "label": "Африка", "prompt": "African"},
+        {"id": "middle_eastern", "label": "Ближний Восток", "prompt": "Middle Eastern"},
+        {"id": "latin_american", "label": "Латинская Америка", "prompt": "Latin American"},
+        {"id": "mixed", "label": "Смешанное", "prompt": "mixed ancestry"}
+      ]
+    },
+    "breast": {
+      "type": "slider",
+      "label": "Размер груди",
+      "min_age": 18,
+      "visible_when": {"gender": ["female", "intersex"]},
+      "options": [
+        {"id": "flat", "label": "Плоская", "prompt": "flat chest"},
+        {"id": "small", "label": "Маленькая", "prompt": "small breasts"},
+        {"id": "medium", "label": "Средняя", "prompt": "medium breasts"},
+        {"id": "large", "label": "Большая", "prompt": "large breasts"},
+        {"id": "very_large", "label": "Очень большая", "prompt": "very large breasts"},
+        {"id": "huge", "label": "Огромная", "prompt": "huge breasts"}
+      ]
+    },
+    "penis": {
+      "type": "slider",
+      "label": "Размер пениса",
+      "min_age": 18,
+      "visible_when": {"gender": ["male", "intersex"], "content_mode": ["nsfw"]},
+      "options": [
+        {"id": "small", "label": "Маленький", "prompt": "small penis"},
+        {"id": "average", "label": "Средний", "prompt": "average penis"},
+        {"id": "large", "label": "Большой", "prompt": "large penis"},
+        {"id": "very_large", "label": "Очень большой", "prompt": "very large penis"},
+        {"id": "huge", "label": "Огромный", "prompt": "huge penis"}
+      ]
+    },
+    "skin": {
+      "type": "slider",
+      "label": "Цвет кожи",
+      "options": [
+        {"id": "porcelain", "label": "Фарфоровый", "prompt": "porcelain skin, very fair skin"},
+        {"id": "fair", "label": "Светлый", "prompt": "fair skin"},
+        {"id": "light", "label": "Светло-оливковый", "prompt": "light olive skin"},
+        {"id": "medium", "label": "Средний", "prompt": "medium skin"},
+        {"id": "tan", "label": "Смуглый", "prompt": "tan skin"},
+        {"id": "brown", "label": "Тёмный", "prompt": "dark brown skin"},
+        {"id": "deep", "label": "Глубокий тёмный", "prompt": "deep dark skin"}
+      ]
+    },
+    "style": {
+      "type": "visual_select",
+      "label": "Стиль генерации",
+      "options": [
+        {"id": "neon_veil_gloss", "label": "Neon Veil Gloss — фирменный аниме-глянец", "prompt": "as109, detailed anime style, glossy hair, luminous detailed eyes, clean lineart, soft gradients, polished game CG", "natural_prompt": "polished glossy anime game illustration, clean lineart, luminous detailed eyes, glossy hair, soft gradients, cinematic soft lighting", "object_prompt": "polished glossy anime game illustration, clean lineart, luminous highlights, soft gradients, cinematic soft lighting", "family": "anime", "recommended_engines": ["animagine", "noobai"]},
+        {"id": "kyoto_soft", "label": "Кёто-софт", "prompt": "soft focus, vivid colors, anime coloring, soft lighting", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "trigger", "label": "Trigger", "prompt": "trigger studio (style), bold exaggerated shapes, flat vivid colors, thick outlines", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "production_ig", "label": "Production I.G", "prompt": "production i.g (style), cinematic lighting, fine lines", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "science_saru", "label": "Science SARU", "prompt": "science saru (style), fluid flat bold colors", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "olm", "label": "OLM", "prompt": "olm (style), classic bright anime", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "gallop", "label": "Gallop", "prompt": "studio gallop (style), bright card-game anime", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "orange_3d", "label": "Orange 3D", "prompt": "orange (style), smooth shading, 3dcg hybrid", "family": "3d", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "doga_kobo", "label": "Doga Kobo", "prompt": "doga kobo (style), soft round shapes, bright pastel", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "disney_3d", "label": "Disney-подобный 3D", "prompt": "Disney-style 3D animation, expressive rounded character design, polished cinematic render, soft appealing shapes", "family": "3d", "recommended_engines": ["ideogram", "qwen", "noobai"]},
+        {"id": "photorealism", "label": "Фотореализм", "prompt": "photorealistic, professional photography, 85mm lens, natural skin texture, detailed face, cinematic lighting", "family": "photo", "recommended_engines": ["ideogram", "qwen"]},
+        {"id": "comic", "label": "Западный комикс", "prompt": "western comic book art, bold ink outlines, halftone shading, dynamic composition, vivid colors", "family": "illustration", "recommended_engines": ["noobai", "qwen", "ideogram"]},
+        {"id": "papercut", "label": "Бумажный стиль", "prompt": "layered paper cut art, papercraft, tactile paper texture, soft shadows, handmade diorama", "family": "illustration", "recommended_engines": ["qwen", "ideogram", "noobai"]},
+        {"id": "watercolor", "label": "Акварель", "prompt": "watercolor (medium), watercolor, paper texture, gentle pigment blooms", "family": "illustration", "recommended_engines": ["noobai", "animagine", "qwen"]},
+        {"id": "webtoon", "label": "Вебтун", "prompt": "webtoon, flat color, clean lineart, cel shading", "family": "illustration", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "semi_real", "label": "Полуреализм", "prompt": "semi-realistic, digital painting, detailed face, soft lighting", "family": "illustration", "recommended_engines": ["noobai", "animagine", "qwen"]},
+        {"id": "painterly", "label": "Живописный storybook", "prompt": "painterly, soft colors, storybook illustration, gentle brush strokes", "family": "illustration", "recommended_engines": ["noobai", "qwen"]},
+        {"id": "pastel_moe", "label": "Пастель-моэ", "prompt": "moe, pastel colors, soft shading, blush", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "retro_90", "label": "Аниме 90-х", "prompt": "1990s (style), retro artstyle, anime screencap, film grain, retro colors", "family": "anime", "recommended_engines": ["noobai", "animagine"]},
+        {"id": "game_cg", "label": "Глянцевый game CG", "prompt": "game cg, official art, glossy skin, detailed rendering, rim lighting", "family": "illustration", "recommended_engines": ["noobai", "animagine"]}
+      ]
+    },
+    "content_mode": {
+      "type": "select",
+      "label": "Режим содержимого",
+      "options": [
+        {"id": "safe", "label": "Обычный", "prompt": "fully clothed, modest non-revealing clothing, high neckline, covered chest and torso, covered shoulders, no cleavage, age-appropriate, non-sexual", "natural_prompt": "wholesome, age-appropriate, non-sexual, fully clothed, modest non-revealing clothing, high neckline, covered chest and torso, covered shoulders, no cleavage"},
+        {"id": "nsfw", "label": "NSFW 18+", "min_age": 18, "prompt": "nsfw, nude, adult, mature adult body", "natural_prompt": "adult nude character, mature adult body"}
+      ]
+    },
+    "outfit": {
+      "type": "select",
+      "label": "Одежда",
+      "visible_when": {"content_mode": ["safe"]},
+      "options": [
+        {"id": "casual", "label": "Кэжуал", "prompt": "stylish casual outfit"},
+        {"id": "sundress", "label": "Сарафан", "prompt": "sundress, floral print"},
+        {"id": "office", "label": "Офис", "prompt": "office blazer, pencil skirt, button-up shirt"},
+        {"id": "evening", "label": "Вечерний наряд", "prompt": "elegant evening dress, jewelry"},
+        {"id": "hoodie", "label": "Худи", "prompt": "oversized hoodie and track pants"},
+        {"id": "fantasy", "label": "Фэнтези", "prompt": "modest fantasy robe, elegant layered clothing"},
+        {"id": "armor", "label": "Доспехи", "prompt": "fantasy armor, detailed crafted plates"},
+        {"id": "kimono", "label": "Кимоно", "prompt": "traditional kimono, elegant fabric pattern"},
+        {"id": "sport", "label": "Спортивная форма", "prompt": "athletic sportswear, tracksuit"},
+        {"id": "winter", "label": "Зимняя одежда", "prompt": "long winter coat, knit sweater, scarf"}
+      ]
+    }
+  },
+  "character_presets": [
+    {"id": "custom", "label": "Нейтральный персонаж", "identity": "long chestnut hair, green eyes, oval face", "values": {}},
+    {"id": "elf_proven", "label": "Эльфийка из проверенной серии", "identity": "white hair, yellow-tinted hair, very long hair, elegant face, yellow eyes", "values": {"species": "elf", "gender": "female", "body": "slim", "breast": "small", "skin": "fair", "outfit": "fantasy"}},
+    {"id": "redhead_proven", "label": "Рыжая взрослая героиня", "identity": "long wavy red hair, amber eyes, elegant adult face, confident expression, jewelry", "values": {"species": "human", "gender": "female", "age": 40, "body": "curvy", "breast": "huge", "skin": "light", "outfit": "evening"}},
+    {"id": "pink_proven", "label": "Розоволосая взрослая героиня", "identity": "pink hair, twintails, blue eyes, elegant adult face", "values": {"species": "human", "gender": "female", "age": 28, "body": "slim", "breast": "small", "skin": "fair", "outfit": "office"}},
+    {"id": "lizard_proven", "label": "Ящерица из проверенной серии", "identity": "green scaled skin, yellow eyes, lizard tail, humanoid reptilian face", "values": {"species": "lizard", "gender": "female", "age": 28, "body": "curvy", "breast": "large", "skin": "medium", "outfit": "hoodie"}},
+    {"id": "sundress_proven", "label": "Героиня в сарафане", "identity": "light brown hair, green eyes, cheerful friendly face", "values": {"species": "human", "gender": "female", "age": 25, "body": "average", "breast": "medium", "skin": "light", "outfit": "sundress"}},
+    {"id": "male_custom", "label": "Мужской нейтральный", "identity": "short black hair, brown eyes, angular adult face", "values": {"species": "human", "gender": "male", "age": 32, "body": "athletic", "skin": "light", "outfit": "casual"}}
+  ],
+  "engines": {
+    "noobai": {"family": "sdxl", "checkpoint": "NoobAI-XL-v1.1.safetensors", "width": 832, "height": 1216, "steps": 25, "cfg": 5.5, "sampler": "euler_ancestral", "scheduler": "normal", "negative": true},
+    "animagine": {"family": "sdxl", "checkpoint": "animagine-xl-4.0.safetensors", "width": 832, "height": 1216, "steps": 28, "cfg": 5.5, "sampler": "euler_ancestral", "scheduler": "normal", "negative": true},
+    "ideogram": {"family": "natural", "width": 832, "height": 1216, "steps": 12, "negative": false},
+    "qwen": {"family": "natural", "width": 832, "height": 1216, "steps": 25, "cfg": 1.0, "negative": true}
+  }
+}

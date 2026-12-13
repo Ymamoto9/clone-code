@@ -14,6 +14,7 @@ const Gen = (() => {
     { id: "solutions", label: "Готовые решения", group: "Библиотека", path: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z" },
     { id: "templates", label: "Шаблоны", path: "M4 3h12v15H4z M9 21h11V7" },
     { id: "t2i", label: "По описанию", group: "Создать", path: "M3 4h18v16H3z M3 16l6-6 6 6 3-3 3 3 M16 8h1" },
+    { id: "lab", label: "Конструктор", path: "M3 6h6m4 0h8M3 12h11m4 0h3M3 18h3m4 0h11 M9 4h4v4H9z M14 10h4v4h-4z M6 16h4v4H6z" },
     { id: "collage", label: "Коллаж", path: "M3 3h18v18H3z M11 3v18 M11 12h10" },
     { id: "video", label: "Видео", path: "M3 5h12v14H3z M15 10l6-4v12l-6-4" },
     { id: "edit", label: "Редактор фото", group: "Обработка", path: "M3 7h6m4 0h8M3 17h11m4 0h3 M9 4h4v6H9z M14 14h4v6h-4z" },
@@ -148,6 +149,11 @@ const Gen = (() => {
   }
   function setAdult(on) {
     on = !!on;
+    if (S.tab === "lab" && ["queued","running"].includes(S.job?.state)) {
+      renderTabs();
+      alert("Дождись завершения генерации перед сменой режима.");
+      return false;
+    }
     if (on && localStorage.getItem(ADULT_OK) !== "1") {
       const ok = confirm("Режим 18+ предназначен только для совершеннолетних. Недопустимы изображения несовершеннолетних и реальных людей без их согласия. Включить каталог для взрослых?");
       if (!ok) return false;
@@ -162,6 +168,7 @@ const Gen = (() => {
       Object.assign(GenExt._state, { mineLoaded: false, mine: [], readyData: null, cvModels: null, cvWorks: null, cvModel: null, cvVersion: 0 });
     }
     if (S.view && !!((S.view.spec || {}).adult) !== S.adult) S.view = null;
+    if (S.job?.spec?.lab && S.job.spec.adult !== S.adult) S.job = null;
     ensureEngine();
     renderTabs(); renderForm(); renderResult(); renderGallery();
     return true;
@@ -178,6 +185,7 @@ const Gen = (() => {
         S.schema.engines = st.engines;
         S.schema.comfy_installed = st.comfy_installed;
         if (S.tab === "solutions") loadSolutions();
+        if (S.tab === "lab") renderForm();
       }
     }
     renderComfy();
@@ -252,6 +260,11 @@ const Gen = (() => {
     f.append(strip);
     if (!S.schema) { f.append(h("div", { class: "note" }, "Не удалось получить список моделей — ComfyUI и config.json на месте? Обнови окно (F5).")); return; }
     if (window.GenExt && GenExt.handles(S.tab)) { GenExt.renderForm(f); reapplyFocus(); return; }
+    if (S.tab === "lab") {
+      strip.remove();
+      GenLab.form(f, S, {h, api, run, setAdult, newSeed});
+      return;
+    }
     let n = 0;
     const next = () => ++n;
     if (S.tab === "solutions") { formSolutions(f, next); reapplyFocus(); return; }
@@ -908,7 +921,7 @@ const Gen = (() => {
     const placeholder = S.adult ? (anime ? PLACEHOLDER_T2I_ANIME_ADULT : PLACEHOLDER_T2I_ADULT) : (anime ? PLACEHOLDER_T2I_ANIME : PLACEHOLDER_T2I);
     const area = textArea(() => S.prompt, v => { S.prompt = v; }, placeholder);
     f.append(block("gb-prompt", next(), "📝", "Что нарисовать", "тема и описание",
-      h("div", null, GenTopics.panel(S,h,area,e.family), area, promptTools()), anime ? HINT_T2I_ANIME : HINT_T2I));
+      h("div", null, GenTopics.panel(S,h,area,e.family,() => switchTab("lab")), area, promptTools()), anime ? HINT_T2I_ANIME : HINT_T2I));
     f.append(blockNegative(next()));
     f.append(blockSize(next()));
     f.append(blockAdvanced());
@@ -1597,7 +1610,8 @@ const Gen = (() => {
         renderForm(); renderResult(); $("gen-form").scrollTop = 0;
       }
     }, "Уточнить границы"));
-    if (S.lastSpec && j && !S.lastSpec.localHeal && !S.lastSpec.refine) btns.append(h("button", { class: "r-btn", type: "button", title: "Те же настройки, новая случайность", onclick: () => {
+    if (j?.spec?.lab) btns.append(solutionButton("↻ Вернуть в конструктор", () => applySpec(j.spec)));
+    if (S.lastSpec && j && !S.lastSpec.lab && !S.lastSpec.localHeal && !S.lastSpec.refine) btns.append(h("button", { class: "r-btn", type: "button", title: "Те же настройки, новая случайность", onclick: () => {
       const sp = { ...S.lastSpec, seed: null };
       if (sp.solution) sp.solution = { ...sp.solution, seed: newSeed() };
       S.job = null; run(sp);
@@ -1649,6 +1663,10 @@ const Gen = (() => {
     if (sp.kind !== "batch" && !sp.adult && S.adult) setAdult(false);
     if (sp.kind === "batch" && window.GenExt) { GenExt.applyBatchSpec(sp.batch || {}); return; }
     if (window.GenExt && GenExt._state) GenExt._state.batchOpen = false;
+    if (sp.lab) {
+      GenLab.restore(sp);
+      return switchTab("lab");
+    }
     S.tab = sp.kind || S.tab; S.job = null; S.view = null;
     S.civitai = sp.kind === "t2i" ? sp.civitai || null : null;
     if (S.civitai) {

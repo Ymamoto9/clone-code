@@ -64,6 +64,11 @@ def _clean(body, old=None):
     if not name:
         raise gen.GenError("Дай шаблону имя — например «Портрет, тёплый закат».")
     kind = body.get("kind") if body.get("kind") in KINDS else "t2i"
+    opts = body.get("opts")
+    if isinstance(opts, dict) and "lab" in opts:
+        from . import genlab
+        spec = genlab.prepare({**opts, "engine": body.get("engine"), "kind": kind, "adult": body.get("adult")})
+        body = {**body, **spec, "opts": {"seed": spec["seed"], "lab": spec["lab"]}}
     return {"id": old.get("id") or uuid.uuid4().hex[:10], "name": name[:80], "kind": kind,
             "prompt": str(body.get("prompt") or "").strip()[:6000],
             "negative": str(body.get("negative") or "").strip()[:3000],

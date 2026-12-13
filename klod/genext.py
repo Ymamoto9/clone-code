@@ -13,8 +13,8 @@ import json
 
 
 def _mods():
-    from . import genbatch, genmodels, gentemplates, genprompts, gencivitai, genready, genshoot
-    return (genbatch, genmodels, gentemplates, genprompts, gencivitai, genready, genshoot)
+    from . import genbatch, genmodels, gentemplates, genprompts, gencivitai, genready, genshoot, genlab
+    return (genbatch, genmodels, gentemplates, genprompts, gencivitai, genready, genshoot, genlab)
 
 
 def _owns(mod, path):
