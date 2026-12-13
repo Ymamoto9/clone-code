@@ -35,7 +35,7 @@ Endpoints:
                         models/ (докачка моделей), templates/ (шаблоны ComfyUI), prompts/ (мои шаблоны),
                         civitai/ (взрослый каталог моделей, работ и импорт промптов)
 """
-import json, os, queue, re, threading, time, urllib.parse
+import json, os, queue, re, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .agent import Agent, build_system
 from .config import cfg, features
@@ -906,8 +906,37 @@ def run_server(port=8765):
     srv.OWNS_MODELS = True      # этот инстанс реально держит порт — при закрытии убить все модели (пользователь так привык)
     srv_inst.serve_forever()
 
+def _run_native_window(url, icon_path, load_timeout=15.0):
+    """Открыть нативное окно; при зависшем WebView2 перейти в системный браузер."""
+    import webview
+    window = webview.create_window("Clone Code", url, width=1280, height=830,
+                                   background_color="#121212", text_select=True)
+    fallback = threading.Event()
+
+    def watch_load():
+        if window.events.loaded.wait(load_timeout) or window.events.closed.is_set():
+            return
+        fallback.set()
+        webbrowser.open(url)
+        try:
+            window.destroy()
+        except Exception as e:
+            print("Не удалось закрыть пустое окно WebView2: %s" % e)
+        from . import feedback
+        feedback.capture_exception("window:webview-load",
+                                   TimeoutError("WebView2 не загрузил интерфейс за %d с" % load_timeout),
+                                   {"timeout_s": load_timeout})
+
+    def started():
+        threading.Thread(target=watch_load, daemon=True, name="webview-load-watch").start()
+        _apply_window_icon(icon_path)
+
+    webview.start(func=started)
+    return not fallback.is_set()
+
+
 def main():
-    import os, threading, webbrowser
+    import os, threading
     if os.name == "nt":
         try:
             import ctypes
@@ -934,15 +963,15 @@ def main():
     url = "http://127.0.0.1:%d" % port
     print("Clone Code UI:", url)
     # пробуем нативное окно (pywebview), иначе браузер
+    native = False
     try:
-        import webview
-        webview.create_window("Clone Code", url, width=1280, height=830,
-                              background_color="#121212", text_select=True)
         icon_path = os.path.join(os.path.dirname(WEB_DIR), "icon.ico")
-        webview.start(func=_apply_window_icon, args=(icon_path,))
+        native = _run_native_window(url, icon_path)
     except Exception as e:
         print("pywebview недоступен (%s), открываю в браузере" % e)
+        feedback.capture_exception("window:webview-start", e)
         webbrowser.open(url)
+    if not native:
         try:
             while True:
                 time.sleep(3600)
