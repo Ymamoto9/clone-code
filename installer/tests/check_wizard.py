@@ -17,12 +17,12 @@ def widgets(parent):
         yield from widgets(w)
 
 
-def check(screens):
+def check(screens, advanced=False):
     root = tk.Tk()
     root.geometry("+0+0")
     failures = []
     root.report_callback_exception = lambda typ, err, tb: failures.append(err)
-    app = gui.SetupApp(root)
+    app = gui.SetupApp(root, advanced=advanced)
     root.geometry("1000x760+0+0")
     root.attributes("-alpha", 0)
     root.update()
@@ -57,6 +57,42 @@ def check(screens):
             time.sleep(.02)
 
     try:
+        wait(lambda: app.hw is not None)
+        if not advanced:
+            root.geometry("860x600")
+            shot("studio-start")
+            assert sum(w.winfo_ismapped() for w in app.step_labels) == 6
+            assert not hasattr(app, "start_cards")
+            click(app.btn_next)
+            click(app.btn_next)
+            with patch.object(gui.core, "free_gb", return_value=.1):
+                click(app.btn_next)
+                assert app.idx == gui.IDX_PATHS
+            click(app.btn_next)
+            assert app.idx == gui.IDX_REVIEW
+            assert app.plan["order"] == ["uv"] and not app.plan["features"]
+            shot("studio-review")
+            click(app.btn_back)
+            assert app.idx == gui.IDX_PATHS
+            click(app.btn_next)
+            with patch.object(gui.tasks, "probe", return_value={"status": 200}) as probe:
+                click(app._footer_extra[0])
+                wait(lambda: not app.probing)
+                probe.assert_called_once_with(gui.catalog.item("uv")["url"], timeout=8)
+            with patch.object(gui, "Installer") as backend:
+                backend.return_value.run.side_effect = [gui.tasks.Cancelled(),
+                    {"seconds": 2, "warnings": [], "downloaded_gb": .01, "skipped": 0}]
+                click(app.btn_next)
+                wait(lambda: app.retry)
+                click(app.btn_back)
+                assert app.idx == gui.IDX_PATHS
+                click(app.btn_next)
+                click(app.btn_next)
+                wait(lambda: app.idx == gui.IDX_FIN)
+                assert all(call.args[0]["order"] == ["uv"] for call in backend.call_args_list)
+                shot("studio-finish")
+            print("OK: 6 шагов, без моделей и HF, возврат, нехватка места и повтор")
+            return
         shot("welcome")
         click(app.start_cards["art"][1])
         click(app.btn_next)
@@ -166,6 +202,8 @@ def check(screens):
         assert app.idx == gui.IDX_REVIEW
         print("OK: 7 шагов, 6 вкладок, ComfyUI, Telegram, возврат, локальная студия")
     finally:
+        for callback in root.tk.splitlist(root.tk.call("after", "info")):
+            root.after_cancel(callback)
         root.destroy()
 
 
@@ -180,3 +218,4 @@ if __name__ == "__main__":
          patch.object(gui, "_existing_config", return_value=None), \
          patch.object(gui.tasks, "probe", return_value={"status": 200}):
         check(args.screens)
+        check(args.screens, advanced=True)

@@ -2,15 +2,15 @@
 """
 Установщик Clone Code: мастер (Tkinter) и консольные режимы.
 
-    CloneCode-Setup.exe                         мастер (двойной клик): железо и честный вердикт,
-                                                папки, каталог моделей галочками, установка
+    CloneCode-Setup.exe                         Студия без моделей, папки и ярлыки
+    CloneCode-Setup.exe --advanced              мастер с выбором моделей и компонентов
     CloneCode-Setup.exe --selftest  [--net]     проверить железо, вердикт и планы, JSON в --log (или на консоль)
     CloneCode-Setup.exe --plan models=qwen3_4b,animagine features=voice
                                                 показать, что будет скачано
     CloneCode-Setup.exe --unattended --models qwen3_4b,qwen36_35b,vlm_3b --features voice
         --install-dir D:\\CloneCode --models-dir D:\\CloneCode\\models [--data-dir ...] [--comfy-dir ...]
         [--hf-token ...] [--tg-token ...] [--log файл]
-                                                поставить без вопросов (без --models — набор по железу)
+                                                без явного выбора устанавливается только Студия
 
 Только стандартная библиотека: файл собирается в один exe через installer/build_installer.py.
 """
@@ -114,7 +114,7 @@ def message_box(text, title="Clone Code", kind=0):
 
 def parse_args(argv):
     """--key=value | --key value | --flag (флаги без значения: selftest, plan, unattended, net)."""
-    flags = {"selftest", "plan", "unattended", "net", "help", "autostart"}
+    flags = {"selftest", "plan", "unattended", "net", "help", "autostart", "advanced"}
     a = {}
     i = 0
     while i < len(argv):
@@ -159,13 +159,13 @@ def opts_from_args(a, hw):
         msel |= {x.strip() for x in str(a.get("engines") or "").split(",") if x.strip()}
         feats = set()
     else:
-        msel, feats = core.default_selection(hw)
+        msel, feats = set(), set()
     if a.get("models"):
         msel = {x.strip() for x in str(a["models"]).split(",") if x.strip()}
     if a.get("features"):
         feats = {x.strip() for x in str(a["features"]).split(",") if x.strip()}
     return {
-        "models": msel, "features": feats,
+        "models": msel, "features": feats, "local_only": not (msel or feats),
         "install_dir": install_dir,
         "models_dir": core.normalize_dir("models_dir", a.get("models-dir") or paths["models_dir"]),
         "data_dir": core.normalize_dir("data_dir", a.get("data-dir") or paths["data_dir"]),
@@ -185,15 +185,16 @@ def _existing_config(install_dir):
 
 
 def describe_plan(plan, out):
-    out.print("Модели: %s" % ", ".join(core.model_names(plan["models"])))
+    out.print("Модели: %s" % (", ".join(core.model_names(plan["models"])) or "Студия без моделей"))
     out.print("Мозг: %s · быстрая: %s%s" % (
-        models.MODEL_BY_ID[plan["brain"]]["name"],
+        models.MODEL_BY_ID[plan["brain"]]["name"] if plan["brain"] else "—",
         models.MODEL_BY_ID[plan["fast"]]["name"] if plan["fast"] else "—",
         (" · дополнительно в меню моделей: " + ", ".join(models.MODEL_BY_ID[x]["name"] for x in plan["custom"])) if plan["custom"] else ""))
     rt = plan["runtime"]
-    out.print("Запуск: llama.cpp %s · ngl=%s · cpu_moe=%s · контекст %d · быстрой %d" % (
-        plan["llama_backend"], rt["ngl"], rt["cpu_moe"], rt["n_ctx"], rt["fast_ctx"]))
-    out.print("Функции: %s" % ", ".join(sorted(plan["features"])))
+    if plan["brain"]:
+        out.print("Запуск: llama.cpp %s · ngl=%s · cpu_moe=%s · контекст %d · быстрой %d" % (
+            plan["llama_backend"], rt["ngl"], rt["cpu_moe"], rt["n_ctx"], rt["fast_ctx"]))
+    out.print("Функции: %s" % ", ".join(["Студия", *sorted(plan["features"])]))
     out.print("Папки: установка %s · модели %s · данные %s" % (plan["install_dir"], plan["models_dir"], plan["data_dir"]))
     if plan["comfy_existing"]:
         out.print("ComfyUI: используется существующий %s" % plan["comfy_dir"])
@@ -378,7 +379,8 @@ SECTIONS = {"sets": "Наборы", "base": "Агент", "vision": "Зрени�
 
 
 class SetupApp:
-    def __init__(self, root, log_path=None):
+    def __init__(self, root, log_path=None, *, advanced=False):
+        self.advanced = advanced
         self.root = root
         self.q = queue.Queue()
         self.hw = None
@@ -488,9 +490,11 @@ class SetupApp:
         steps.pack_propagate(False)
         self.step_labels = []
         for n, name in enumerate(STEP_NAMES):
-            item = tk.Label(steps, text="%d  %s" % (n + 1, name), bg=COL["panel"], fg=COL["dim"], font=FONT_S,
+            number = n + 1 - int(not self.advanced and n > IDX_SEL)
+            item = tk.Label(steps, text="%d  %s" % (number, name), bg=COL["panel"], fg=COL["dim"], font=FONT_S,
                             padx=12, pady=7)
-            item.pack(side="left", padx=(18 if n == 0 else 0, 0))
+            if self.advanced or n != IDX_SEL:
+                item.pack(side="left", padx=(18 if n == 0 else 0, 0))
             self.step_labels.append(item)
 
         self.body = tk.Frame(r, bg=COL["bg"])
@@ -503,7 +507,7 @@ class SetupApp:
         bottom.pack_propagate(False)
         self.hint = tk.Label(bottom, text="", bg=COL["panel"], fg=COL["warn"], font=FONT, anchor="w", justify="left", wraplength=430)
         self.hint.pack(side="left", fill="x", expand=True, padx=(24, 12))
-        self.btn_back = self._button(bottom, "Назад", command=lambda: self.go(IDX_SEL if self.idx == IDX_INST else self.idx - 1))
+        self.btn_back = self._button(bottom, "Назад", command=self._back)
         self.btn_back.pack(side="left", padx=4)
         self.btn_next = self._button(bottom, "Далее", command=self.on_next, primary=True, width=14)
         self.btn_next.pack(side="left", padx=(4, 24))
@@ -511,7 +515,8 @@ class SetupApp:
         self.p_welcome = self._page(self._pg_welcome)
         self.p_hw = self._page(self._pg_hardware)
         self.p_paths = self._page(self._pg_paths)
-        self.p_sel = self._page(self._pg_selection)
+        self.local_only = tk.BooleanVar(value=not self.advanced)
+        self.p_sel = self._page(self._pg_selection if self.advanced else lambda f, ctl: None)
         self.p_review = self._page(self._pg_review)
         self.p_inst = self._page(self._pg_install)
         self.p_fin = self._page(self._pg_finish)
@@ -607,6 +612,19 @@ class SetupApp:
                 pass
         ht = tk.Frame(head, bg=COL["card"])
         ht.pack(side="left", fill="x")
+        if not self.advanced:
+            tk.Label(ht, text="Студия Clone Code", bg=COL["card"], fg=COL["text"], font=FONT_DISPLAY).pack(anchor="w")
+            tk.Label(ht, text="Первая установка без моделей", bg=COL["card"], fg=COL["accent"], font=FONT_B).pack(anchor="w")
+            for title, caption in (
+                ("1   Установите Студию", "Выберите папки и ярлыки. Для загрузки Python и библиотек нужен интернет."),
+                ("2   Попробуйте инструменты", "Откройте фото в редакторе, соберите коллаж или разберите съёмку. В Студии есть пошаговые уроки."),
+                ("3   Добавьте нужные модели", "Когда понадобится чат, генерация или ИИ-правка, откройте «Модели и функции» в Студии. Загрузки начнутся только по вашему выбору."),
+            ):
+                tk.Label(inner, text=title, bg=COL["card"], fg=COL["text"], font=FONT_B).pack(anchor="w", pady=(16, 2))
+                tk.Label(inner, text=caption, bg=COL["card"], fg=COL["muted"], font=FONT,
+                         wraplength=650, justify="left").pack(anchor="w")
+            ctl["next"] = "Проверить ПК"
+            return
         tk.Label(ht, text="С чего начнём?", bg=COL["card"], fg=COL["text"], font=FONT_DISPLAY).pack(anchor="w")
         tk.Label(ht, text="Выберите начальный набор для Clone Code", bg=COL["card"], fg=COL["accent"],
                  font=("Segoe UI", 11)).pack(anchor="w", pady=(5, 0))
@@ -656,7 +674,7 @@ class SetupApp:
         pad = tk.Frame(f, bg=COL["bg"])
         pad.pack(fill="both", expand=True, padx=48, pady=(28, 8))
         self._label(pad, "Ваш компьютер", font=FONT_H).pack(anchor="w")
-        self._label(pad, "Проверим память, видеокарту и диски, затем подберём совместимые движки и модели.",
+        self._label(pad, "Проверим память, видеокарту и диски. Оценка для ИИ пригодится при выборе моделей позже.",
                     COL["muted"]).pack(anchor="w", pady=(4, 12))
         wrap, self.hw_canvas, self.hw_inner = self._scroll(pad)
         wrap.pack(fill="both", expand=True)
@@ -743,7 +761,6 @@ class SetupApp:
         title.pack(fill="x")
         self._label(title, "Состав установки", font=FONT_H).pack(side="left")
         self._button(title, "Подобрать для ПК", self._defaults).pack(side="right")
-        self.local_only = tk.BooleanVar()
         self.local_toggle = tk.Checkbutton(title, text="Только Студия без моделей", variable=self.local_only,
             command=self._render_selection, bg=COL["bg"], activebackground=COL["bg"], selectcolor=COL["bg"],
             fg=COL["accent"], activeforeground=COL["text"], font=FONT_B)
@@ -1102,7 +1119,8 @@ class SetupApp:
         if reason:
             return False, reason
         plan = self._rebuild()
-        self._render_fit()
+        if self.advanced:
+            self._render_fit()
         if not plan:
             return False, self.plan_error or "Не удалось составить план."
         problems = core.path_problems("data_dir", plan["data_dir"], plan)
@@ -1110,7 +1128,7 @@ class SetupApp:
             return False, problems[0]
         fit = core.disk_fit(plan)
         if not fit["fits"]:
-            return False, "не хватает места на диске (%.0f ГБ) — снимите часть галочек или смените папку" % fit["missing_gb"]
+            return False, "не хватает места на диске (%.0f ГБ) — смените папку" % fit["missing_gb"]
         return True, ""
 
     def _pg_review(self, f, ctl):
@@ -1145,7 +1163,11 @@ class SetupApp:
             tasks.fmt_gb(plan["download_gb"] * tasks.GB),
             tasks.fmt_gb(core.disk_fit(plan)["total_gb"] * tasks.GB), len(plan["models"])))
 
-        def row(title, text, action, warn=False):
+        if not self.advanced:
+            self.review_summary.configure(text="Студия без загрузки моделей    ·    На диске около %s" %
+                                          tasks.fmt_gb(core.disk_fit(plan)["total_gb"] * tasks.GB))
+
+        def row(title, text, action=None, warn=False):
             card = self._card(self.review)
             card.pack(fill="x", pady=(0, 7), padx=(0, 8))
             card.grid_columnconfigure(0, weight=1)
@@ -1153,6 +1175,8 @@ class SetupApp:
                         bg=COL["card"]).grid(row=0, column=0, sticky="w", padx=14, pady=(8, 0))
             self._label(card, text, bg=COL["card"], wraplength=max(420, self.root.winfo_width()-300),
                         justify="left").grid(row=1, column=0, sticky="w", padx=14, pady=(2, 10))
+            if not action:
+                return
             button = self._button(card, "Изменить", action)
             button.configure(bg=COL["card_sel"])
             button.grid(row=0, column=1, rowspan=2, padx=14)
@@ -1165,7 +1189,10 @@ class SetupApp:
             added = plan["models"] - self._sel_data()[0]
             key = "image" if any(models.MODEL_BY_ID[mid]["kind"] == "image" for mid in added) else "base"
             row("Автоматически добавлено", " ".join(plan["notes"]), lambda k=key: self._edit_selection(k), True)
-        for key in ("base", "vision", "image", "video"):
+        if not self.advanced:
+            row("Студия", "Редактор фото, съёмка, коллажи и обучение. Python и библиотеки загружаются через интернет.")
+            row("Модели и функции", "После запуска откройте каталог в Студии. Уже подключённые модели сохранятся.")
+        for key in (("base", "vision", "image", "video") if self.advanced else ()):
             names = core.model_names([mid for mid in plan["models"] if models.MODEL_BY_ID[mid]["branch"] == key])
             if not names and key != "image":
                 continue
@@ -1178,7 +1205,8 @@ class SetupApp:
         extras = [x["name"] for x in models.EXTRAS if x["id"] in plan["features"]]
         if "telegram" in plan["features"] and self.V["autostart"].get():
             extras.append("Автозапуск бота")
-        row("Дополнительные функции", " · ".join(extras) or "Можно добавить позже", lambda: self._edit_selection("extra"))
+        if self.advanced:
+            row("Дополнительные функции", " · ".join(extras) or "Можно добавить позже", lambda: self._edit_selection("extra"))
         paths = ["%s  ·  %s" % (title, plan[key]) for key, title, _ in self.path_specs]
         shortcuts = [t for k, t in (("desk", "рабочий стол"), ("start", "Пуск")) if self.V[k].get()]
         paths.append("Ярлыки  ·  " + (", ".join(shortcuts) or "не создавать"))
@@ -1216,7 +1244,7 @@ class SetupApp:
         self.path_rows = tk.Frame(pad, bg=COL["bg"])
         self.path_rows.pack(fill="x")
         self.path_specs = [("install_dir", "Программа", "Clone Code, Python, кеш и инструменты (≈ 2 ГБ)"),
-                           ("models_dir", "Модели", "llama.cpp, языковые модели, ComfyUI и модели картинок/видео"),
+                           ("models_dir", "Модели", "Папка для будущих загрузок из каталога Студии"),
                            ("data_dir", "Данные", "диалоги, память, сгенерированные работы (переживают переустановку)")]
         self.path_status = {}
         for i, (key, title, desc) in enumerate(self.path_specs):
@@ -1242,7 +1270,7 @@ class SetupApp:
         tk.Frame(opts, bg=COL["card"], height=10).pack()
         ctl["on_show"] = self._show_paths
         ctl["can_next"] = self._paths_ok
-        ctl["next"] = "Выбрать состав"
+        ctl["next"] = "Выбрать состав" if self.advanced else "Проверить"
 
     def _show_paths(self):
         if not self.paths_prefilled:
@@ -1299,7 +1327,7 @@ class SetupApp:
     def _paths_ok(self):
         plan = self._rebuild()
         if self.hw is not None and not plan:
-            return False, "отметьте хотя бы одну модель (это можно сделать на следующем шаге)"
+            return False, self.plan_error or "Проверьте папки установки."
         # На шаге папок пока неизвестен окончательный набор моделей.
         if plan and self.idx == IDX_PATHS:
             plan = core.build_plan(dict(plan, local_only=True), self.hw)
@@ -1376,7 +1404,7 @@ class SetupApp:
             return
         self.plan = self._rebuild()
         if not self.plan:
-            self.go(IDX_SEL)
+            self.go(IDX_SEL if self.advanced else IDX_PATHS)
             return
         self.installing = True
         self.recovery.pack_forget()
@@ -1478,7 +1506,9 @@ class SetupApp:
             ("Скачано", "%s за %s%s" % (tasks.fmt_gb(res["downloaded_gb"] * tasks.GB), tasks.fmt_eta(res["seconds"]),
                                    (", пропущено уже готового: %d" % res["skipped"]) if res["skipped"] else "")),
         ]
-        if p["fast"] == p["brain"]:
+        if not self.advanced:
+            rows = rows[4:]
+        elif p["fast"] == p["brain"]:
             rows.pop(1)
         if "image" not in p["features"]:
             rows.append(("Студия", "Съёмка, редактор фото, коллажи и обучение без ComfyUI"))
@@ -1493,7 +1523,7 @@ class SetupApp:
         if p["custom"]:
             tips.append("Дополнительно установленные языковые модели появятся в меню моделей (пилюля возле кнопки отправки).")
         if len(p["models"]) < len(models.MODELS):
-            tips.append("Агент → меню модели → «Скачать модели и функции». Там же можно подключить имеющиеся файлы.")
+            tips.append("Студия → «Модели и функции». Выберите нужные загрузки или подключите имеющиеся файлы.")
         for w in res["warnings"]:
             tips.append(w)
         if tips:
@@ -1532,6 +1562,12 @@ class SetupApp:
         if pg.get("on_show"):
             pg["on_show"]()
 
+    def _back(self):
+        if self.idx in (IDX_INST, IDX_REVIEW):
+            self.go(IDX_SEL if self.advanced else IDX_PATHS)
+        else:
+            self.go(self.idx - 1)
+
     def go(self, i):
         if self.installing or i < 0 or i >= len(self.pages):
             return
@@ -1561,7 +1597,7 @@ class SetupApp:
             self.hint.configure(text=why, fg=COL["danger"])
             return
         self.hint.configure(text="")
-        self.show(i + 1)
+        self.show(IDX_REVIEW if i == IDX_PATHS and not self.advanced else i + 1)
 
     def finish_close(self):
         if self.V["launch"].get() and self.installer:
@@ -1574,7 +1610,7 @@ class SetupApp:
     def cancel_install(self):
         from tkinter import messagebox
         if not self.installing:
-            self.go(IDX_SEL)
+            self._back()
             return
         if messagebox.askyesno("Clone Code", "Остановить установку?\n\nСкачанное останется на диске — при следующем запуске продолжится с места остановки.",
                                parent=self.root):
@@ -1642,7 +1678,7 @@ class SetupApp:
                     self.retry = True
                     self._log("warn", "Остановлено пользователем. Уже скачанное сохранено — нажмите «Продолжить», чтобы продолжить.")
                     self.pb_step.configure(value=0)
-                    self.btn_back.configure(text="Изменить состав", state="normal")
+                    self.btn_back.configure(text="Изменить состав" if self.advanced else "Изменить папки", state="normal")
                     self.btn_next.configure(text="Продолжить", state="normal")
                     self._offer_model()
                 elif kind == "error":
@@ -1666,9 +1702,9 @@ class SetupApp:
                             self._log("warn", "Подробности: " + tp)
                         except Exception:
                             pass
-                    self.btn_back.configure(text="Изменить состав", state="normal")
+                    self.btn_back.configure(text="Изменить состав" if self.advanced else "Изменить папки", state="normal")
                     self.btn_next.configure(text="Продолжить", state="normal")
-                    self.hint.configure(text="Повторите или выберите «Изменить состав» → «Только Студия без моделей».", fg=COL["danger"])
+                    self.hint.configure(text="Устраните причину ошибки и нажмите «Продолжить».", fg=COL["danger"])
                     self._offer_model()
         except queue.Empty:
             pass
@@ -1677,10 +1713,10 @@ class SetupApp:
         self.root.after(100, self._poll)
 
 
-def run_gui():
+def run_gui(*, advanced=False):
     import tkinter as tk
     root = tk.Tk()
-    SetupApp(root)
+    SetupApp(root, advanced=advanced)
     root.mainloop()
     return 0
 
@@ -1701,7 +1737,7 @@ def main(argv):
         if a.get("log") is None and sys.stdout is None:
             message_box(("См. лог: %s" % DEFAULT_LOG), "Clone Code — установщик")
         return rc
-    return run_gui()
+    return run_gui(advanced=bool(a.get("advanced")))
 
 
 if __name__ == "__main__":

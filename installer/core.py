@@ -353,10 +353,11 @@ def build_plan(opts, hwd):
     unsupported = unsupported_reason(hwd)
     if unsupported:
         raise ValueError(unsupported)
-    msel, feats, notes = normalize_selection({"models": opts.get("models"), "features": opts.get("features")}, hwd)
     local = opts.get("local_only") is True
     if local:
         msel, feats, notes = set(), set(), []
+    else:
+        msel, feats, notes = normalize_selection(opts, hwd)
     if not local and not any(models.MODEL_BY_ID[x]["kind"] == "llm" for x in msel):
         raise ValueError(unsupported_reason(hwd) or "Ни одна языковая модель не помещается в память этого ПК.")
     features = set() if local else selection_features(msel, feats)
@@ -476,8 +477,8 @@ def build_plan(opts, hwd):
         "download_by_model": by_model, "download_by_feature": by_feature,
         "need_nodes_pip": bool(vids),
         "gated": any(items[i].get("gated") for i in order),
-        "hf_token": (opts.get("hf_token") or "").strip(),
-        "tg_token": (opts.get("tg_token") or "").strip(),
+        "hf_token": "" if local else (opts.get("hf_token") or "").strip(),
+        "tg_token": "" if local else (opts.get("tg_token") or "").strip(),
     }
     return plan
 
@@ -633,7 +634,8 @@ def make_config(plan):
 def merge_config(existing, fresh):
     """Повторный запуск поверх старой установки: пути и функции — из нового плана,
     личные настройки (токены, проекты, режимы) — из существующего config.json."""
-    if not fresh.get("brain_model") and os.path.isfile(existing.get("brain_model") or ""):
+    if not fresh.get("brain_model") and (existing.get("features") or existing.get("comfy_dir")
+                                         or os.path.isfile(existing.get("brain_model") or "")):
         # Обновление локальных инструментов не отключает уже настроенные модели.
         out = dict(existing)
         out["installed"] = dict(existing.get("installed") or {}, version=catalog.APP_VERSION)

@@ -7,11 +7,17 @@ const server = spawn(".venv/Scripts/python.exe", ["-X","utf8","-u","-c",`
 import tempfile,threading,time,json,http.server
 from pathlib import Path
 from klod import config,gen,genaddons,genmodels as gm,gensolutions,webui,windialogs
+import sys
+sys.path.insert(0,"installer")
+import core
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     config.ROOT = tmp
     config.CFG.clear()
-    config.CFG.update(workdir=tmp,comfy_dir=str(root/"empty"),features={"image":False})
+    plan = core.build_plan(dict(local_only=True, install_dir=tmp, models_dir=str(root/"models"), data_dir=tmp),
+                           dict(ram_gb_round=32,vram_gb=12,cpu={"name":"Test CPU"}))
+    config.CFG.update(core.make_config(plan))
+    (root/"config.json").write_text(json.dumps(config.CFG), encoding="utf8")
     gen.comfy_alive = lambda: False
     gm.hardware = lambda: {"ram":32,"vram":12}
     gm.hf_token = lambda: ""
@@ -75,6 +81,11 @@ server.stdout.once("data", async message => {
     });
     await p.route("**/api/**", r => {
       const path = new URL(r.request().url()).pathname;
+      if(path === "/api/state") return r.continue();
+      if(path === "/api/gen/models/start" && !allowDownload) {
+        errors.push("unexpected download");
+        return r.abort();
+      }
       if(path === "/api/gen/run") errors.push("unexpected generation");
       return path.startsWith("/api/gen/") && path !== "/api/gen/run" ? r.continue() :
         r.fulfill({json:path === "/api/sessions" ? [] : {}});
@@ -82,8 +93,14 @@ server.stdout.once("data", async message => {
     const click = text => p.getByText(text,{exact:true}).first().click();
     const go = p.locator("#sol-create .btn-gen");
     const modal = p.locator(".gx-modal");
+    let allowDownload = false;
     await p.goto("http://127.0.0.1:"+port);
-    await p.locator("[data-mode=gen]").click();
+    await p.locator("#gb-photos").waitFor();
+    assert.equal(await p.innerText("#studio-title"),"Редактор фото");
+    await p.locator("#studio-models").click();
+    await modal.locator("article").first().waitFor();
+    await p.locator(".gx-modal-x").click();
+    await p.locator('.gen-tab[title="Готовые решения"]').click();
     await p.locator('input[accept=".json"]').setInputFiles(root+"/in.json");
     await p.getByText(/Зерно 723/).waitFor();
     assert.ok(await go.isDisabled());
@@ -92,7 +109,7 @@ server.stdout.once("data", async message => {
     await click("Сохранить вариант");
     await p.getByText("★ Вариант 723").waitFor();
     await p.reload();
-    await p.locator("[data-mode=gen]").click();
+    await p.locator('.gen-tab[title="Готовые решения"]').click();
     await click("★ Вариант 723");
     await p.getByText(/Зерно 723/).waitFor();
     await click("＋ Добавить модель");
@@ -103,6 +120,7 @@ server.stdout.once("data", async message => {
     await modal.getByText(/Моя студия/).waitFor();
     assert.equal(await modal.locator("article").count(),3);
     const first = modal.locator("article").first();
+    allowDownload = true;
     await first.getByText(/Скачать 6.5/).click();
     await first.getByText("Установлена").waitFor();
 

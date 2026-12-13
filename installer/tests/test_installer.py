@@ -199,6 +199,18 @@ class Catalog(unittest.TestCase):
 
 
 class Plans(unittest.TestCase):
+    def test_default_cli_studio_and_explicit_models(self):
+        import installer as gui
+        hw = fake_hw(64, 24)
+        with mock.patch.object(gui, "_existing_config", return_value=None), mock.patch.object(core, "free_gb", return_value=500):
+            with mock.patch.object(core, "normalize_selection", side_effect=AssertionError):
+                plan = core.build_plan(gui.opts_from_args({"unattended": True}, hw), hw)
+            self.assertTrue(gui.describe_plan(plan, mock.Mock()))
+            self.assertEqual(plan["order"], ["uv"])
+            self.assertEqual([s["id"] for s in plan["steps"]], ["tools", "app", "config", "python", "shortcuts"])
+            custom = core.build_plan(gui.opts_from_args({"models": "qwen3_4b"}, hw), hw)
+            self.assertEqual(custom["models"], {"qwen3_4b"})
+
     def test_small_agent_only_downloads_nothing_extra(self):
         plan = core.build_plan(opts(models={"qwen3_4b"}), fake_hw(16, 4))
         ids = plan["order"]
@@ -425,6 +437,17 @@ class Plans(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
+    def test_studio_update_preserves_image_only_installation(self):
+        fresh = core.make_config(core.build_plan(opts(local_only=True, tg_token="unused"), fake_hw()))
+        self.assertFalse(fresh["telegram_token"])
+        existing = dict(fresh, comfy_dir="portable", features={"agent": False, "image": True},
+                        installed={"models": ["animagine"], "version": "old"})
+        updated = core.merge_config(existing, fresh)
+        self.assertEqual(updated["features"], existing["features"])
+        self.assertEqual(updated["comfy_dir"], "portable")
+        self.assertEqual(updated["installed"]["models"], ["animagine"])
+        self.assertEqual(updated["installed"]["version"], catalog.APP_VERSION)
+
     def test_fresh_config(self):
         plan = core.build_plan(opts(models={"qwen3_4b", "qwen36_35b", "vlm_3b", "animagine", "wan22_i2v"}, features={"telegram"}, tg_token="123:ABC"), fake_hw())
         cfg = core.make_config(plan)
@@ -962,6 +985,12 @@ class Orchestration(unittest.TestCase):
                 shortcut.reset_mock()
             self.assertEqual(paths[0], paths[1])
             self.assertNotEqual(paths[1], paths[2])
+
+    def test_local_reinstall_preserves_telegram_shortcuts(self):
+        plan = {"install_dir": self.tmp, "features": set()}
+        with mock.patch.object(tasks, "make_shortcut"), mock.patch.object(tasks, "remove_file") as remove:
+            install.Installer(plan).step_shortcuts({})
+            remove.assert_not_called()
 
     def test_full_run_offline(self):
         plan = core.build_plan(opts(models={"qwen3_4b", "vlm_3b", "animagine"},

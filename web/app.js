@@ -250,6 +250,10 @@ document.getElementById("mm-download").onclick = () => {
   toggleModelMenu(false);
   if (window.GenExt) GenExt.openModels("agent");
 };
+document.getElementById("studio-models").onclick = () => {
+  closeDrawer();
+  if (window.GenExt) GenExt.openModels("agent");
+};
 mmManageBtn.onclick = () => {
   mmManage = !mmManage;
   mmManageBtn.classList.toggle("on", mmManage);
@@ -2128,7 +2132,10 @@ async function init() {
     modelPill.title = st.model + " — локально, без цензуры";
     shortModelName = short.split("-")[0];
     customModels = st.custom_models || [];
-    if (st.features?.studio && st.features.agent === false) uiMode = "gen";
+    if (st.features?.studio && st.features.agent === false) {
+      uiMode = "gen";
+      if (!st.features.image && genApi()) genApi().S.tab = "edit";
+    }
     if (st.features && !st.features.image && !st.features.studio) {
       const ms = document.getElementById("mode-switch");
       if (ms) ms.style.display = "none";
@@ -2163,7 +2170,9 @@ async function init() {
   input.focus();
   setTimeout(() => checkUpdates(false), 1200);
 }
-init();
+// Дождаться скриптов Студии перед выбором первого инструмента.
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, {once:true});
+else init();
 
 /* клик по «● работаю…» в сайдбаре — раскрыть панель «чем занят» (как клик по самой строке) */
 statusDot.onclick = () => {

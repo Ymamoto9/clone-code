@@ -202,6 +202,7 @@ class GenAddonsTest(unittest.TestCase):
             self.assertEqual(f.read(), b"installed")
 
     def test_queue_resumes_over_http_and_registers_model(self):
+        self.values["brain_model"] = ""
         payload = (b"local-model-payload-" * 16384) + b"done"
         ranges = []
 
@@ -263,6 +264,9 @@ class GenAddonsTest(unittest.TestCase):
                 self.assertEqual(f.read(), payload)
             self.assertEqual(ranges, ["bytes=137-"])
             self.assertIn("Qwen3-4B-Instruct-2507", self.values["custom_models"])
+            self.assertEqual(self.values["brain_model"], original("llm_fast")["path"])
+            self.assertTrue(self.feature_values["agent"])
+            self.assertFalse(self.feature_values["image"])
         finally:
             server.shutdown()
             server.server_close()

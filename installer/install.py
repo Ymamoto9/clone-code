@@ -298,13 +298,13 @@ class Installer:
                 lnk = os.path.join(f["programs"], "Clone Code Telegram.lnk")
                 tasks.make_shortcut(lnk, pyw, '"%s" telegram' % klod, inst, os.path.join(inst, "icon_tg.ico"), "Clone Code — Telegram-бот")
                 made.append(lnk)
-            else:
+            elif "agent" in p["features"]:
                 tasks.remove_file(os.path.join(f["programs"], "Clone Code Telegram.lnk"))
         vbs = os.path.join(f["startup"], "CloneCode Telegram.vbs")
         if tg and self.o["autostart"]:
             tasks.write_text(vbs, tasks.AUTOSTART_VBS % (pyw, klod), crlf=True)
             made.append(vbs)
-        else:
+        elif "agent" in p["features"]:
             tasks.remove_file(vbs)
         tasks.write_text(os.path.join(inst, "Uninstall Clone Code.bat"), UNINSTALL_BAT, crlf=True)
         self.log("ok", "ярлыки: %d шт. (+ Uninstall Clone Code.bat в папке установки)" % len(made))
