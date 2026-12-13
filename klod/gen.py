@@ -172,6 +172,12 @@ def models_dir():
     return os.path.join(d, "ComfyUI", "models") if d else ""
 
 
+def comfy_installed():
+    root = cfg("comfy_dir")
+    return bool(root and os.path.isfile(os.path.join(root, "ComfyUI", "main.py"))
+                and os.path.isfile(cfg("comfy_python") or ""))
+
+
 def engine_by_id(eid):
     for e in engines():
         if e["id"] == eid:
@@ -222,6 +228,7 @@ def schema():
     """Справочник для интерфейса: модели, пропорции, форматы, стили, пресеты обработки."""
     return {
         "engines": engines(),
+        "comfy_installed": comfy_installed(),
         "ratios": [{"id": r[0], "w": r[1], "h": r[2], "name": r[3], "best": r[4]} for r in RATIOS],
         "pages": [{"id": k, "name": v[0], "w": v[1], "h": v[2]} for k, v in genimg.PAGE.items()],
         "styles": [{"id": k, "name": v[0], "dark": v[4] == "dark"} for k, v in genimg.STYLES.items()],
@@ -1649,7 +1656,8 @@ def status():
         pass
     engines_ = engines()
     return {"running": comfy_alive(), "starting": starting, "queue": QUEUE_LEN, "active": active,
-            "engines": engines_, "mem_free_gb": _mem_free_gb(), "comfy_url": _comfy(),
+            "engines": engines_, "comfy_installed": comfy_installed(),
+            "mem_free_gb": _mem_free_gb(), "comfy_url": _comfy(),
             "outdir": gen_root()}
 
 

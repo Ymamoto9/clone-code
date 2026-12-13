@@ -25,7 +25,7 @@ def catalog():
     sizes = {}
     for engine in gen.engines():
         if any(engine["id"] in r["engines"] for r in RECIPES.values()):
-            sizes[engine["id"]] = sum(genmodels.item(f)["size"] for f in engine["missing"])
+            sizes[engine["id"]] = sum(genmodels.remaining_bytes(genmodels.item(f)) for f in engine["missing"])
     return {"recipes": RECIPES, "groups": GROUPS, "missing_bytes": sizes}
 
 

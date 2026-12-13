@@ -170,6 +170,16 @@ const Gen = (() => {
     let st;
     try { st = await api("status"); } catch (e) { return; }
     S.st = st || {};
+    if (S.schema && Array.isArray(st?.engines)) {
+      const signature = list => JSON.stringify(list.map(e => [e.id, e.available, e.missing]));
+      const changed = signature(st.engines) !== signature(S.schema.engines) ||
+        st.comfy_installed !== S.schema.comfy_installed;
+      if (changed) {
+        S.schema.engines = st.engines;
+        S.schema.comfy_installed = st.comfy_installed;
+        if (S.tab === "solutions") loadSolutions();
+      }
+    }
     renderComfy();
     if (first && st && st.active && st.active.kind !== "batch" && !S.job) { S.job = st.active; startJobPoll(); renderResult(); updateActions(); }
   }
@@ -699,7 +709,7 @@ const Gen = (() => {
     const box = document.querySelector("#gen-form .gen-actions"); if (!box) return;
     const running = S.job && (S.job.state === "queued" || S.job.state === "running");
     const go = box.querySelector(".btn-gen");
-    if (go) { go.disabled = !!running; }
+    if (go) go.disabled = !!running || (S.tab === "solutions" && !canCreateSolution());
     const stop = box.querySelector(".btn-stop-gen");
     if (running && !stop) box.append(h("button", { class: "btn-tutor btn-stop-gen", type: "button", onclick: stopJob }, "■ Стоп"));
     if (!running && stop) stop.remove();
@@ -707,6 +717,16 @@ const Gen = (() => {
 
   // Решения используют отдельный черновик, не меняя текст обычного конструктора.
   let catalog, solution, description = "", loadingSolutions = false, variants = [];
+  function canCreateSolution() {
+    return S.schema?.comfy_installed !== false && S.schema?.engines.some(e => e.id === solution?.engine && e.available)
+      && (solution.kind !== "edit" || S.photos.length > 0);
+  }
+  async function refreshSolutionModels(id) {
+    await loadSchema();
+    if (S.tab !== "solutions" || !solution || !catalog) return;
+    if (id && catalog.recipes[solution.id].engines.includes(id)) solution.engine = id;
+    await loadSolutions();
+  }
   const newSeed = () => Math.floor(Math.random() * 2147483648);
   const solutionButton = (label, onclick, on = false) => h("button", {
     type: "button", class: "chip" + (on ? " on" : ""), onclick }, label);
@@ -836,12 +856,15 @@ const Gen = (() => {
       const e = S.schema.engines.find(m => m.id === id);
       if (!e) continue;
       const size = catalog.missing_bytes[id];
-      models.append(solutionButton(e.name + (e.available ? " ✓" : " · скачать " + (size / 1e9).toFixed(1) + " ГБ"),
+      models.append(solutionButton(e.name + (e.available ? " ✓" : " · скачать " + (size / 1073741824).toFixed(size >= 10737418240 ? 0 : 1) + " ГБ"),
         () => { p.engine = id; refresh(); }, p.engine === id));
     }
-    const ready = S.schema.engines.some(e => e.id === p.engine && e.available);
-    if (!ready && window.GenExt) models.append(solutionButton("＋ Добавить модель", () => GenExt.openModels(p.kind)));
-    const note = ready ? (p.engine === "ideogram" ? "Можно писать по-русски." : "Для этой модели лучше короткие английские теги. Русский текст сохранится.")
+    const installed = S.schema.comfy_installed !== false;
+    const ready = installed && S.schema.engines.some(e => e.id === p.engine && e.available);
+    if (window.GenExt) models.append(solutionButton(ready ? "Модели и папка" : "＋ Добавить модель",
+      () => GenExt.openModels(p.kind, { ids: recipe.engines, selected: p.engine })));
+    const note = !installed ? "Нужен ComfyUI. В «Добавить модель» подключи свою папку Portable или открой «Функции» и скачай ComfyUI. Размеры моделей указаны отдельно."
+      : ready ? (p.engine === "ideogram" ? "Можно писать по-русски." : "Для этой модели лучше короткие английские теги. Русский текст сохранится.")
       : "Нет файлов выбранной модели. Выбери вариант с ✓ или открой «Добавить модель».";
     f.append(block("sol-engine", next(), "🧠", "Модель", "Локально", [models, h("small", null, note),
       h("div", { class: "chips" }, solutionButton("Зерно " + p.seed + " · сменить", () => { p.seed = newSeed(); refresh(); }),
@@ -849,7 +872,7 @@ const Gen = (() => {
       h("small", null, "Файл содержит настройки без фото и личного текста. Локальный вариант сохраняет текст.")]));
     const actions = actionsBlock("Создать кадр");
     actions.id = "sol-create";
-    actions.querySelector(".btn-gen").disabled ||= !ready || (p.kind === "edit" && !S.photos.length);
+    actions.querySelector(".btn-gen").disabled ||= !canCreateSolution();
     if (!ready) actions.append(solutionButton("Выбрать модель", () => focusBlock("sol-engine")));
     else if (p.kind === "edit" && !S.photos.length)
       actions.append(solutionButton("Добавить фото", () => $("gb-photos").querySelector("input[type=file]").click()));
@@ -2127,5 +2150,5 @@ const Gen = (() => {
   document.body.classList.add("gen-ready");                                               // скрипт студии загружен
 
   return { enter, leave, run, S, h, api, block, textArea, applySpec, enginesFor, loadSchema, loadGallery, openImage: openImageViewer,
-    renderForm, renderTabs, renderResult, renderGallery, get state() { return S; } };
+    renderForm, renderTabs, renderResult, renderGallery, refreshSolutionModels, get state() { return S; } };
 })();

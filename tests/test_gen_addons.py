@@ -61,6 +61,53 @@ class GenAddonsTest(unittest.TestCase):
         genmodels.TASKS.clear()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_pick_comfy_cancel_invalid_busy_and_success(self):
+        from klod import windialogs
+        root = os.path.join(self.tmp, "Другая установка")
+        with mock.patch.object(windialogs, "pick_folder", return_value="") as pick, \
+                mock.patch.object(gen, "comfy_alive", return_value=False) as alive:
+            self.assertFalse(genmodels.pick_comfy()["changed"])
+            pick.return_value = root
+            with self.assertRaisesRegex(gen.GenError, "Portable"):
+                genmodels.pick_comfy()
+            for rel in ("ComfyUI/main.py", "python_embeded/python.exe"):
+                path = os.path.join(root, rel)
+                os.makedirs(os.path.dirname(path))
+                with open(path, "wb"):
+                    pass
+            pick.return_value = os.path.join(root, "ComfyUI", "models")
+            alive.return_value = True
+            with self.assertRaisesRegex(gen.GenError, "закрой"):
+                genmodels.pick_comfy()
+            alive.return_value = False
+            genmodels.TASKS["model"] = {"state": "queued"}
+            with self.assertRaisesRegex(gen.GenError, "паузу"):
+                genmodels.pick_comfy()
+            self.assertEqual(self.changes, [])
+            genmodels.TASKS["model"]["state"] = "paused"
+            genmodels.TASKS["addon:llama_cpu"] = {"state": "done"}
+            self.assertTrue(genmodels.pick_comfy()["changed"])
+            self.assertEqual(list(genmodels.TASKS), ["addon:llama_cpu"])
+            self.assertEqual(self.values["comfy_dir"], root)
+            self.assertEqual(self.values["comfy_input"], os.path.join(root, "ComfyUI", "input"))
+            self.assertTrue(self.feature_values["image"])
+            self.assertNotIn("brain_model", self.changes[-1])
+
+    def test_solution_catalog_partial_and_removed_model(self):
+        from klod import gensolutions
+        rel = gen.engine_by_id("animagine")["files"][0]
+        it = genmodels.item(rel)
+        os.makedirs(os.path.dirname(it["path"]))
+        with open(it["path"] + ".part", "wb") as part:
+            part.write(b"x" * 137)
+        key = it["key"]
+        genmodels.TASKS[key] = dict(key=key, state="done", token="test", got=1, total=1)
+        self.assertNotIn("token", genmodels.item(rel)["dl"])
+        self.assertEqual(gensolutions.catalog()["missing_bytes"]["animagine"], it["size"] - 137)
+        with mock.patch.object(threading.Thread, "start"):
+            self.assertTrue(genmodels.start(key)["queued"])
+        self.assertEqual(genmodels.TASKS[key]["got"], 0)
+
     def test_catalog_contains_agent_vision_and_components(self):
         agent = genmodels.catalog("agent")["groups"]
         vision = genmodels.catalog("vision")["groups"]

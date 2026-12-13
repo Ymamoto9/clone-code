@@ -84,6 +84,8 @@ const GenExt = (() => {
   }
   function fail(e) { X.error = e && e.message ? e.message : String(e); refresh(); }
   function closeModal() {
+    modelRequest++;
+    modelSolution = null;
     document.querySelectorAll(".gx-modal-overlay").forEach(e => e.remove());
     clearInterval(modelTimer); modelTimer = null;
   }
@@ -925,10 +927,14 @@ const GenExt = (() => {
   }
 
   /* ---------------------------------------------------------- докачка моделей */
-  async function openModels(cap) {
+  let modelRequest = 0, modelSolution = null;
+  async function openModels(cap, solution = null) {
     X.modelCap = cap || "t2i";
-    modal(["agent", "vision", "features"].includes(X.modelCap) ? "Модели и компоненты" : "Добавить модель", true);
+    const box = modal(["agent", "vision", "features"].includes(X.modelCap) ? "Модели и компоненты" : "Добавить модель", true);
+    modelSolution = solution && { ...solution, cap: X.modelCap };
+    X.modelData = null;
     await loadModels();
+    if (!box.isConnected) return;
     clearInterval(modelTimer);
     modelTimer = setInterval(async () => {
       const active = (X.modelData && X.modelData.groups || []).some(g => g.downloading);
@@ -936,13 +942,29 @@ const GenExt = (() => {
     }, 2500);
   }
   async function loadModels(showLoading) {
+    const request = ++modelRequest;
     try {
-      X.modelData = await api("models/catalog?cap=" + encodeURIComponent(X.modelCap));
+      const data = await api("models/catalog?cap=" + encodeURIComponent(X.modelCap));
+      if (request !== modelRequest) return;
+      X.modelData = data;
       renderModels();
     } catch (e) {
+      if (request !== modelRequest) return;
       const box = document.querySelector(".gx-modal");
       if (box) { box.innerHTML = ""; box.append(h("div", { class: "form-error" }, e.message), button("Повторить", () => loadModels(), "btn-gen")); }
     }
+  }
+  async function pickComfy(btn) {
+    if (!confirm("Выбери свою доверенную установку ComfyUI Portable. При генерации будет запускаться Python из этой папки. Файлы останутся на месте.")) return;
+    btn.disabled = true;
+    try {
+      const result = await post("models/pickcomfy");
+      if (!result.changed) return;
+      await Gen.refreshSolutionModels();
+      refresh();
+      if (btn.isConnected) await loadModels();
+    } catch (e) { alert(e.message); }
+    finally { btn.disabled = false; }
   }
   function capMatch(g) {
     if (X.modelCap === "agent") return g.kind === "llm";
@@ -958,8 +980,9 @@ const GenExt = (() => {
     if (!box || !d) return;
     const scroll = box.scrollTop;
     box.innerHTML = "";
-    const categories = [["agent", "Агент"], ["vision", "Зрение"], ["t2i", "Картинки"], ["edit", "ИИ-правка"],
-      ["video", "Видео"], ["upscale", "Увеличение"], ["features", "Функции"]];
+    const categories = modelSolution ? [[modelSolution.cap, "Для решения"], ["features", "Функции"]]
+      : [["agent", "Агент"], ["vision", "Зрение"], ["t2i", "Картинки"], ["edit", "ИИ-правка"],
+        ["video", "Видео"], ["upscale", "Увеличение"], ["features", "Функции"]];
     box.append(h("div", { class: "chips gx-model-tabs" }, categories.map(([id, label]) =>
       button(label, async () => { X.modelCap = id; X.modelData = null; await loadModels(); }, "chip" + (X.modelCap === id ? " on" : "")))));
     box.append(h("div", { class: "gx-models-summary" },
@@ -968,6 +991,16 @@ const GenExt = (() => {
       h("span", null, `Свободно: ${fmtGB(d.disk_free)}`),
       h("span", { class: "note" }, d.dir),
       button("📁 Папка моделей", async () => { try { await post("models/openfolder", { cap: X.modelCap }); } catch (e) { alert(e.message); } })));
+    if (!["agent", "vision", "features"].includes(X.modelCap)) {
+      const pick = button("Выбрать папку ComfyUI", () => pickComfy(pick));
+      box.append(h("div", { class: "row" }, pick, button("Проверить файлы", async () => {
+        await loadModels();
+        await Gen.refreshSolutionModels();
+        refresh();
+      })));
+      if (d.comfy_installed === false) box.append(h("p", { class: "note" },
+        "Сначала подключи ComfyUI Portable или скачай ComfyUI во вкладке «Функции»."));
+    }
     const token = h("input", { class: "gt sm", type: "password", placeholder: d.token ? "Токен Hugging Face сохранён" : "Токен Hugging Face — только для закрытой Ideogram" });
     token.value = X.hfToken;
     token.addEventListener("input", () => { X.hfToken = token.value; });
@@ -976,7 +1009,9 @@ const GenExt = (() => {
       h("div", { class: "gx-path-row" }, token, button("Сохранить токен", async () => {
         try { await post("models/token", { token: X.hfToken }); X.hfToken = ""; await loadModels(); } catch (e) { alert(e.message); }
       }))));
-    const groups = (d.groups || []).filter(capMatch);
+    const groups = (d.groups || []).filter(capMatch).filter(g => !modelSolution ||
+      (X.modelCap === "features" ? g.id === "component_comfy" : modelSolution.ids.includes(g.id)));
+    if (modelSolution) groups.sort((a, b) => Number(b.id === modelSolution.selected) - Number(a.id === modelSolution.selected));
     const list = h("div", { class: "gx-model-catalog" });
     if (!groups.length) list.append(h("div", { class: "note" }, "Для этого режима нет совместимых моделей."));
     for (const g of groups) {
@@ -994,7 +1029,8 @@ const GenExt = (() => {
             button("▶", async () => { await post("models/start", { key: f.key, token: X.hfToken }); await loadModels(); }, "btn-sm", "Продолжить")) : null,
           dl && ["downloading", "queued", "paused", "error"].includes(dl.state) ? button("✕", async () => { await post("models/cancel", { key: f.key }); await loadModels(); }, "btn-sm", "Отменить и удалить .part") : null));
       }
-      const canSelect = capMatch(g) && g.installed && g.kind === "image" && g.id !== "upscale";
+      const needsComfy = modelSolution && g.kind === "image" && d.comfy_installed === false;
+      const canSelect = !needsComfy && capMatch(g) && g.installed && g.kind === "image" && g.id !== "upscale";
       const canSelectAgent = g.kind === "llm" && g.installed;
       const canConnect = g.installed && (g.kind === "vlm" || g.kind === "feature");
       const downloadLabel = g.id === "telegram" ? "Включить" : (fit.level === "no" ? "Не подходит этому ПК" : `⬇ Скачать ${fmtGB(g.need)}`);
@@ -1008,7 +1044,7 @@ const GenExt = (() => {
           canSelect ? button("✓ Выбрать для работы", () => selectModel(g.id, g.kind), "btn-gen") : null,
           canSelectAgent ? button("✓ Выбрать в агенте", () => selectModel(g.id, g.kind), "btn-gen") : null,
           canConnect ? button("✓ Подключить", () => downloadGroup(g.id), "btn-gen") : null,
-          !g.installed ? button(downloadLabel, () => downloadGroup(g.id), "btn-gen", "", fit.level === "no" || g.downloading) : null,
+          !g.installed ? button(downloadLabel, () => downloadGroup(g.id), "btn-gen", "", needsComfy || fit.level === "no" || g.downloading) : null,
           g.page ? h("a", { class: "btn-sm gx-link", href: g.page, target: "_blank", rel: "noreferrer" }, "Страница модели ↗") : null),
         h("details", null, h("summary", null, `Файлы: ${g.items.length}${g.missing_n ? ` · скачать ещё ${g.missing_n}` : ""}`), files)));
     }
@@ -1028,6 +1064,11 @@ const GenExt = (() => {
       customModels = st.custom_models || [];
       closeModal();
       await pickMode("custom:" + g.name);
+      return;
+    }
+    if (modelSolution) {
+      closeModal();
+      await Gen.refreshSolutionModels(id);
       return;
     }
     S.engine = id;

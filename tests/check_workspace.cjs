@@ -6,6 +6,7 @@ const [schema, recipes] = JSON.parse(execFileSync('.venv/Scripts/python.exe', ['
   'from klod import gen, gensolutions; import json; print(json.dumps([gen.schema(), gensolutions.catalog()]))'
 ]));
 // Только локальная разметка и демо. Запросы к моделям и агенту не отправляются.
+schema.comfy_installed = true;
 for (const model of schema.engines) model.available = model.id === 'ideogram';
 const folder = process.argv[2];
 if (folder) fs.mkdirSync(folder, {recursive:true});

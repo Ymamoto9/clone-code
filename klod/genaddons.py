@@ -221,7 +221,7 @@ def _normalize_comfy(archive_item):
     return expected
 
 
-def finish_group(gid):
+def finish_group(gid, *, portable=None):
     if not has_group(gid):
         return
     models = _modules()[2]
@@ -250,7 +250,9 @@ def finish_group(gid):
         changes["llama_server"] = os.path.join(models_root(), "llama.cpp", "llama-server.exe")
         feat = "agent"
     elif gid == "component_comfy":
-        comfy = _normalize_comfy(item(_comfy_item()))
+        existing = portable or cfg("comfy_dir")
+        comfy = (existing if existing and os.path.isfile(os.path.join(existing, "ComfyUI", "main.py"))
+                 else _normalize_comfy(item(_comfy_item())))
         changes.update(comfy_dir=comfy,
                        comfy_python=os.path.join(comfy, "python_embeded", "python.exe"),
                        python_embeded=os.path.join(comfy, "python_embeded", "python.exe"),

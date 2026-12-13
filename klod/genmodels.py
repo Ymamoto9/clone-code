@@ -158,7 +158,7 @@ def item(rel):
         k = base["key"]
         with ML:
             t = TASKS.get(k)
-            base["dl"] = dict(t) if t else None
+            base["dl"] = _view(t) if t else None
         return base
     k = _key(rel)
     external = EXTERNAL.get(k)
@@ -167,7 +167,7 @@ def item(rel):
         path = os.path.join(gen.models_dir(), *rel.split("/"))
         with ML:
             t = TASKS.get(k)
-            t = dict(t) if t else None
+            t = _view(t) if t else None
         installed = os.path.isfile(path)
         size = os.path.getsize(path) if installed else (external.get("size") or 0)
         return dict(external, key=k, path=path, installed=installed, size=size, dl=t)
@@ -177,12 +177,23 @@ def item(rel):
     path = os.path.join(gen.models_dir(), *rel.replace("\\", "/").split("/"))
     with ML:
         t = TASKS.get(k)
-        t = dict(t) if t else None
+        t = _view(t) if t else None
     installed = os.path.isfile(path)
     size = os.path.getsize(path) if installed else (s[4] or 0)
     return {"key": k, "rel": rel, "file": os.path.basename(rel), "folder": os.path.dirname(rel).replace("\\", "/"),
             "title": s[5], "repo": s[0], "url": _url(s), "page": _page(s), "gated": bool(s[2]), "license": s[3],
             "path": path, "installed": installed, "size": size, "dl": t}
+
+
+def remaining_bytes(it):
+    size = it.get("size") or 0
+    if not size or it.get("addon"):
+        return size
+    try:
+        partial = os.path.getsize(it["path"] + ".part")
+    except OSError:
+        return size
+    return size - partial if partial < size else size
 
 
 def _safe_item(rel):
@@ -325,7 +336,7 @@ def catalog(cap=""):
             continue
         items = [_safe_item(f) for f in _group_files(g["id"])]
         missing = [x for x in items if not x["installed"]]
-        need = sum(x["size"] or 0 for x in missing)
+        need = sum(remaining_bytes(x) for x in missing)
         nm = _nodes_missing(g.get("nodes"))
         fit = _fit(g, hw, need, disk_free)
         if nm and fit["level"] != "no":
@@ -363,7 +374,7 @@ def catalog(cap=""):
             groups = extra + groups
     return {"ok": True, "groups": groups, "cap": cap, "dir": md, "hw": hw,
             "disk_free": disk_free, "token": bool(hf_token()),
-            "comfy_running": gen.comfy_alive()}
+            "comfy_running": gen.comfy_alive(), "comfy_installed": gen.comfy_installed()}
 
 
 # ====================================================================== загрузка
@@ -605,8 +616,9 @@ def start(key, token=""):
         t = TASKS.get(key)
         if t and t["state"] in ("downloading", "queued"):
             return {"ok": True, "queued": True, "msg": "уже в очереди"}
+        # Файл могли перенести после завершения загрузки.
         if t and t["state"] == "done":
-            return {"ok": True, "msg": "уже установлена"}
+            t = None
         if t:
             t.update(state="queued", error=None, token=token or "", speed=0.0)
         else:
@@ -678,6 +690,33 @@ def handle_get(h, path, parsed):
     return None
 
 
+def pick_comfy():
+    """Путь к исполняемому файлу выбирается только через локальный диалог."""
+    from . import genaddons, windialogs
+    folder = windialogs.pick_folder(cfg("comfy_dir") or "")
+    if not folder:
+        return {"ok": True, "changed": False}
+    root = os.path.abspath(folder)
+    if os.path.basename(root).lower() == "models" and os.path.basename(os.path.dirname(root)).lower() == "comfyui":
+        root = os.path.dirname(root)
+    if os.path.basename(root).lower() == "comfyui" and os.path.isfile(os.path.join(root, "main.py")):
+        root = os.path.dirname(root)
+    if not all(os.path.isfile(os.path.join(root, *parts)) for parts in
+               (("ComfyUI", "main.py"), ("python_embeded", "python.exe"))):
+        raise gen.GenError("Выбери папку ComfyUI Portable с ComfyUI/main.py и python_embeded/python.exe.")
+    running = gen.comfy_alive()
+    with gen.LOCK, ML:
+        if running or gen.STARTING or (gen.ACTIVE or {}).get("state") in ("queued", "running"):
+            raise gen.GenError("Перед сменой папки дождись завершения заданий и закрой ComfyUI.")
+        if PUMP[0] or any(t["state"] in ("queued", "downloading", "pausing") for t in TASKS.values()):
+            raise gen.GenError("Перед сменой папки поставь загрузки на паузу.")
+        genaddons.finish_group("component_comfy", portable=root)
+        for key in list(TASKS):
+            if not key.startswith("addon:") or key.startswith(("addon:node_", "addon:comfy_")):
+                del TASKS[key]
+    return {"ok": True, "changed": True}
+
+
 def handle_post(h, path, body):
     sub = path[len("/api/gen/x/"):]
     if not sub.startswith("models/"):
@@ -685,6 +724,8 @@ def handle_post(h, path, body):
     act = sub[len("models/"):]
     body = body or {}
     key = str(body.get("key") or "")
+    if act == "pickcomfy":
+        return h._json(pick_comfy())
     if act == "start":
         if body.get("group"):
             return h._json(start_group(str(body["group"]), str(body.get("token") or "")))
