@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Clone Code — веб-интерфейс (нативное окно через pywebview либо браузер).
+"""Clone Code — интерфейс в нативном окне через pywebview.
 
 Endpoints:
   GET  /              — UI
@@ -35,7 +35,7 @@ Endpoints:
                         models/ (докачка моделей), templates/ (шаблоны ComfyUI), prompts/ (мои шаблоны),
                         civitai/ (взрослый каталог моделей, работ и импорт промптов)
 """
-import json, os, queue, re, threading, time, urllib.parse, webbrowser
+import json, os, queue, re, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .agent import Agent, build_system
 from .config import cfg, features
@@ -906,33 +906,126 @@ def run_server(port=8765):
     srv.OWNS_MODELS = True      # этот инстанс реально держит порт — при закрытии убить все модели (пользователь так привык)
     srv_inst.serve_forever()
 
-def _run_native_window(url, icon_path, load_timeout=15.0):
-    """Открыть нативное окно; при зависшем WebView2 перейти в системный браузер."""
+def _webview_storage_path(software_rendering=False):
+    root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    folder = "WebView2-safe" if software_rendering else "WebView2"
+    path = os.path.join(root, "CloneCode", folder)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _configure_webview(software_rendering=False):
+    args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").split()
+    required = ["--use-fake-ui-for-media-stream"]
+    if software_rendering:
+        required += ["--disable-gpu", "--disable-gpu-compositing"]
+    args += [arg for arg in required if arg not in args]
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(args)
+
+
+def _run_native_window(url, icon_path, load_timeout=15.0, software_rendering=False):
+    """Открыть нативное окно; False означает, что нужна повторная попытка."""
     import webview
+    _configure_webview(software_rendering)
+    storage_path = _webview_storage_path(software_rendering)
     window = webview.create_window("Clone Code", url, width=1280, height=830,
                                    background_color="#121212", text_select=True)
-    fallback = threading.Event()
+    failed = threading.Event()
 
     def watch_load():
         if window.events.loaded.wait(load_timeout) or window.events.closed.is_set():
             return
-        fallback.set()
-        webbrowser.open(url)
+        failed.set()
+        from . import feedback
+        feedback.capture_exception("window:webview-load",
+                                   TimeoutError("WebView2 не загрузил интерфейс за %d с" % load_timeout),
+                                   {"timeout_s": load_timeout,
+                                    "software_rendering": software_rendering})
         try:
             window.destroy()
         except Exception as e:
             print("Не удалось закрыть пустое окно WebView2: %s" % e)
-        from . import feedback
-        feedback.capture_exception("window:webview-load",
-                                   TimeoutError("WebView2 не загрузил интерфейс за %d с" % load_timeout),
-                                   {"timeout_s": load_timeout})
 
     def started():
         threading.Thread(target=watch_load, daemon=True, name="webview-load-watch").start()
         _apply_window_icon(icon_path)
 
-    webview.start(func=started)
-    return not fallback.is_set()
+    webview.start(func=started, gui="edgechromium", private_mode=False,
+                  storage_path=storage_path, icon=icon_path)
+    return not failed.is_set()
+
+
+def _show_native_window_error():
+    text = ("Windows не смогла запустить окно Clone Code после двух попыток.\n\n"
+            "Восстановите Microsoft Edge WebView2 Runtime через параметры Windows "
+            "и запустите Clone Code снова. Подробности сохранены в локальном отчёте.")
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "Clone Code — ошибка запуска", 0x10)
+    else:
+        print(text)
+
+
+_native_process = None
+_native_process_lock = threading.RLock()
+_native_closing = threading.Event()
+
+
+def _close_native_window():
+    _native_closing.set()
+    with _native_process_lock:
+        process = _native_process
+    if process is not None and process.poll() is None:
+        process.terminate()
+
+
+def _open_native_window(url, icon_path, load_timeout=15.0):
+    """Каждая попытка живёт в отдельном процессе, чтобы сбой .NET/WebView2 не портил повтор."""
+    import subprocess
+    import sys
+    from . import feedback
+    global _native_process
+    _native_closing.clear()
+    entry = os.path.join(os.path.dirname(WEB_DIR), "klod.py")
+    for software_rendering in (False, True):
+        attempt_url = url
+        if software_rendering:
+            attempt_url += ("&" if "?" in url else "?") + "native-retry=1"
+        command = [sys.executable, entry, "app-window", attempt_url, icon_path,
+                   str(load_timeout), "1" if software_rendering else "0"]
+        try:
+            process = subprocess.Popen(command, cwd=os.path.dirname(entry))
+            with _native_process_lock:
+                _native_process = process
+            try:
+                code = process.wait()
+            finally:
+                with _native_process_lock:
+                    if _native_process is process:
+                        _native_process = None
+            if code == 0 or _native_closing.is_set():
+                return True
+            if code != 2:
+                feedback.capture_exception("window:webview-process",
+                                           RuntimeError("Процесс окна завершился с кодом %s" % code),
+                                           {"software_rendering": software_rendering})
+        except Exception as e:
+            print("Не удалось запустить нативное окно: %s" % e)
+            feedback.capture_exception("window:webview-start", e,
+                                       {"software_rendering": software_rendering})
+    _show_native_window_error()
+    return False
+
+
+def _native_window_child(url, icon_path, load_timeout, software_rendering):
+    from . import feedback
+    try:
+        loaded = _run_native_window(url, icon_path, load_timeout, software_rendering)
+    except Exception as e:
+        feedback.capture_exception("window:webview-start", e,
+                                   {"software_rendering": software_rendering})
+        loaded = False
+    return 0 if loaded else 2
 
 
 def main():
@@ -943,11 +1036,7 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CloneCode.App")
         except Exception:
             pass
-    # WebView2 (нативное окно) по умолчанию режет getUserMedia: разрешение никто
-    # не аппрувит. Этот chromium-свитч автодаёт микрофон только нашему локальному
-    # окну; в браузере всё решается обычным запросом доступа к localhost.
-    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                          "--use-fake-ui-for-media-stream")
+    # Микрофон разрешается только локальному нативному окну WebView2.
     projects.ensure_dirs()
     from . import feedback
     feedback.install_exception_hooks()
@@ -962,21 +1051,8 @@ def main():
     threading.Thread(target=_start_extensions, daemon=True, name="gen-ext-start").start()
     url = "http://127.0.0.1:%d" % port
     print("Clone Code UI:", url)
-    # пробуем нативное окно (pywebview), иначе браузер
-    native = False
-    try:
-        icon_path = os.path.join(os.path.dirname(WEB_DIR), "icon.ico")
-        native = _run_native_window(url, icon_path)
-    except Exception as e:
-        print("pywebview недоступен (%s), открываю в браузере" % e)
-        feedback.capture_exception("window:webview-start", e)
-        webbrowser.open(url)
-    if not native:
-        try:
-            while True:
-                time.sleep(3600)
-        except KeyboardInterrupt:
-            pass
+    icon_path = os.path.join(os.path.dirname(WEB_DIR), "icon.ico")
+    _open_native_window(url, icon_path)
     # окно закрыли: убить все локальные модели и завершить процесс
     # (os._exit — чтобы не-демон потоки не держали процесс без окна)
     from . import server as srv

@@ -196,11 +196,8 @@ def _start_update():
 def _close_app():
     time.sleep(1)
     try:
-        import webview
-        wins = [w for w in getattr(webview, "windows", []) if w]
-        if wins:
-            wins[0].destroy()
-            return
+        from . import webui
+        webui._close_native_window()
     except Exception:
         pass
     os._exit(0)

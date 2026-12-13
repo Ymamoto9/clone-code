@@ -25,6 +25,9 @@ def main():
     elif mode == "app":
         from klod.webui import main as app_main
         app_main()
+    elif mode == "app-window":
+        from klod.webui import _native_window_child
+        sys.exit(_native_window_child(sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5] == "1"))
     elif mode == "telegram":
         import asyncio
         from klod.telegram_bot import main as tg

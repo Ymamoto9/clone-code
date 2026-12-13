@@ -33,7 +33,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
-      - name: Запуск приложения и запасной браузер
+      - name: Запуск и восстановление нативного окна
         run: .venv/Scripts/python.exe -m unittest tests.test_app_startup -v
 
       - name: Визуальный конструктор
