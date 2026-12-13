@@ -12,6 +12,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -310,27 +311,103 @@ def download(sources, dest, token="", log=None, progress=None, cancel=None,
             raise
         except _SourceError as e:
             last_err = e
-            log("warn", "%s: переключаю источник %s — загруженные части сохранены" % (
+            log("warn", "%s: источник %s недоступен — загруженные части сохранены" % (
                 name, urllib.parse.urlsplit(url).netloc))
         except InstallError:
             raise                                   # уже с пояснением и именем файла
         except NETWORK_ERRORS as e:
             last_err = e
             log("warn", "%s: источник %s не отдал файл (%s)" % (name, urllib.parse.urlsplit(url).netloc, str(e)[:160]))
-    raise InstallError("не удалось скачать %s: %s. Проверьте подключение к интернету и нажмите «Повторить» — "
+    raise InstallError("не удалось скачать %s: %s. Проверьте подключение к интернету и повторите загрузку — "
                        "частично скачанные данные сохранены и загрузка продолжится с места обрыва." % (
                            name, str(last_err)[:300] if last_err else "нет источников"))
+
+
+def import_model(path, dest, size, sha, progress, cancel):
+    """Проверить локальную модель, сохранив исходник и незавершённую загрузку."""
+    if not size or not sha or os.path.getsize(path) != size:
+        raise InstallError("Выберите точный файл из каталога. Ожидается %d байт." % size)
+    folder = os.path.dirname(dest) or "."
+    os.makedirs(folder, exist_ok=True)
+    inplace = os.path.isfile(dest) and os.path.samefile(path, dest)
+    tmp = None
+    try:
+        h = hashlib.sha256()
+        done = 0
+        last = 0
+        with open(path, "rb") as source:
+            if not inplace:
+                tmp = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+            while True:
+                if cancel():
+                    raise Cancelled()
+                chunk = source.read(CHUNK)
+                if not chunk:
+                    break
+                h.update(chunk)
+                if tmp:
+                    tmp.write(chunk)
+                done += len(chunk)
+                if time.monotonic() - last >= .25:
+                    progress(done, size, 0, checking=True)
+                    last = time.monotonic()
+        if done != size or h.hexdigest() != sha:
+            raise InstallError("SHA-256 не совпадает. Выберите файл по ссылке установщика.")
+        if tmp:
+            tmp.close()
+            os.replace(tmp.name, dest)
+            tmp = None
+    finally:
+        if tmp:
+            tmp.close()
+            os.unlink(tmp.name)
+
+
+def _windows_download(url, part, total, log, progress, cancel):
+    """Альтернативный HTTPS-клиент для открытых файлов с известным SHA-256."""
+    exe = os.path.join(os.environ.get("SystemRoot", ""), "System32", "curl.exe")
+    if os.name != "nt" or not os.path.isabs(exe) or not os.path.isfile(exe):
+        return False
+    log("warn", "Соединение сброшено. Пробую системный curl Windows с докачкой.")
+    args = [exe, "-q", "--fail", "--location", "--proto", "=https", "--silent",
+            "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "60",
+            "--continue-at", "-", "--output", part, "--url", url]
+    def received():
+        return os.path.getsize(part) if os.path.isfile(part) else 0
+
+    before, last = received(), time.monotonic()
+    try:
+        proc = subprocess.Popen(args, creationflags=NO_WINDOW, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    try:
+        while proc.poll() is None:
+            if cancel():
+                raise Cancelled()
+            time.sleep(.25)
+            now, done = time.monotonic(), received()
+            progress(done, total, max(0, done - before) / max(.001, now - last))
+            before, last = done, now
+        return proc.returncode == 0 and received() == total
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, attempts):
     name = os.path.basename(dest)
     url = info["url"] or src["url"]
+    resets = 0
+    tried_windows = False
     for round_ in (1, 2):                       # второй круг — только если хеш не сошёлся
         hasher = None
         done = 0
         for attempt in range(attempts):
             if cancel():
                 raise Cancelled()
+            have = 0
             try:
                 have = os.path.getsize(part) if os.path.isfile(part) else 0
                 if total and have >= total:
@@ -387,7 +464,16 @@ def _pull(info, src, dest, part, total, sha, headers, log, progress, cancel, att
                 raise
             except (urllib.error.HTTPError, urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 have_now = os.path.getsize(part) if os.path.isfile(part) else 0
-                if attempt + 1 == attempts:
+                reset = isinstance(getattr(e, "reason", e), ConnectionResetError) or "10054" in str(e)
+                if (reset and not tried_windows and not headers and total and sha
+                        and src.get("sha256") == sha and src["url"].startswith("https://huggingface.co/")):
+                    tried_windows = True
+                    if _windows_download(src["url"], part, total, log, progress, cancel):
+                        hasher = None  # пересчитать SHA-256 всего файла, включая докачанную часть
+                        break
+                    have_now = os.path.getsize(part) if os.path.isfile(part) else 0
+                resets = resets + 1 if reset and have_now == have else 0
+                if attempt + 1 == attempts or resets >= 2:
                     raise _SourceError("%s: %s" % (name, str(e)[:160])) from e
                 wait = min(5 * (attempt + 1), 60)
                 log("warn", "%s: связь оборвалась (%s) — продолжаю с %s через %d с" % (name, str(e)[:100], fmt_gb(have_now), wait))

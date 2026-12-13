@@ -8,6 +8,7 @@ import hashlib
 import http.server
 import json
 import os
+from pathlib import Path
 import shutil
 import socket
 import subprocess
@@ -632,6 +633,60 @@ class Download(unittest.TestCase):
         with open(dest, "rb") as f:
             self.assertEqual(hashlib.sha256(f.read()).hexdigest(), RangeHandler.sha)
 
+    def test_windows_fallback_resumes_and_checks_hash(self):
+        src = dict(self.src()[0], url=catalog.item("llm_brain")["url"])
+        dest = Path(self.tmp) / "model.gguf"
+        part = Path(str(dest) + ".part")
+        part.write_bytes(self.data[:137])
+        def resume(url, path, total, *args):
+            self.assertEqual(url, src["url"])
+            self.assertEqual(Path(path).read_bytes(), self.data[:137])
+            with open(path, "ab") as f:
+                f.write(self.data[137:])
+            return True
+        reset = urllib.error.URLError(ConnectionResetError(10054, "reset"))
+        with mock.patch.object(tasks, "_open", side_effect=reset), \
+                mock.patch.object(tasks, "_windows_download", side_effect=resume) as fallback:
+            tasks.download([src], str(dest))
+        fallback.assert_called_once()
+        self.assertEqual(dest.read_bytes(), self.data)
+
+    def test_double_reset_stops_each_host_without_losing_partial(self):
+        src = dict(self.src()[0], url=catalog.item("llm_brain")["url"])
+        dest = os.path.join(self.tmp, "model.gguf")
+        part = Path(dest + ".part")
+        part.write_bytes(self.data[:137])
+        reset = urllib.error.URLError(ConnectionResetError(10054, "reset"))
+        with mock.patch.object(tasks, "HF_MIRROR", "https://hf-mirror.com"), \
+                mock.patch.object(tasks, "_open", side_effect=reset) as requests, \
+                mock.patch.object(tasks, "_windows_download", return_value=False) as fallback:
+            for token, count in (("", 4), ("private", 2)):
+                requests.reset_mock()
+                with self.assertRaisesRegex(tasks.InstallError, "10054"):
+                    tasks.download([src], dest, token=token)
+                self.assertEqual(sum(call.args[0].get_method() == "GET" for call in requests.call_args_list), count)
+                self.assertEqual(part.read_bytes(), self.data[:137])
+        fallback.assert_called_once()
+
+    def test_import_offline_checks_content_and_keeps_partial(self):
+        dest = Path(self.tmp) / "model.gguf"
+        source = Path(self.tmp) / "модель.gguf"
+        part = Path(str(dest) + ".part")
+        part.write_bytes(b"partial")
+        item = dict(catalog.item("llm_brain"), size=len(self.data), sha256=RangeHandler.sha, final_path=str(dest))
+        job = install.Installer({"items": {"llm_brain": item}},
+                                options={"local_files": {"llm_brain": str(source)}})
+        with mock.patch.object(tasks, "download", side_effect=AssertionError):
+            source.write_bytes(bytes(len(self.data)))
+            with self.assertRaisesRegex(tasks.InstallError, "SHA-256"):
+                job.fetch_items(["llm_brain"])
+            self.assertFalse(dest.exists())
+            self.assertEqual(part.read_bytes(), b"partial")
+            source.write_bytes(self.data)
+            job.fetch_items(["llm_brain"])
+        self.assertEqual(dest.read_bytes(), source.read_bytes())
+        self.assertEqual(job.downloaded, 0)
+
     def test_public_hf_mirror_never_gets_token(self):
         src = {"url": "https://huggingface.co/owner/model/resolve/main/file.gguf", "size": 10, "sha256": "a" * 64}
         with mock.patch.object(tasks, "HF_MIRROR", "https://hf-mirror.com"):
@@ -759,7 +814,7 @@ class Download(unittest.TestCase):
 
     def test_all_sources_dead(self):
         dead = [{"url": "http://127.0.0.1:9/x.bin", "size": 0, "sha256": ""}]
-        with self.assertRaises(tasks.InstallError):
+        with mock.patch.object(tasks, "_open", side_effect=ConnectionRefusedError()), self.assertRaises(tasks.InstallError):
             tasks.download(dead, os.path.join(self.tmp, "d.bin"))
 
 

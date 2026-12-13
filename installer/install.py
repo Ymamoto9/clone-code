@@ -134,9 +134,17 @@ class Installer:
             if self.cancel():
                 raise tasks.Cancelled()
             self.current_item = iid
+            self.last_network_code = ""
             it = self.plan["items"][iid]
             self.ui.item(it["title"], it["size"])
-            if tasks.marker_exists(it):
+            local = self.o.get("local_files", {}).get(iid)
+            if local and it["kind"] == "file":
+                self.log("info", "Проверяю локальную модель по SHA-256…")
+                tasks.import_model(local, it["final_path"], it["size"], it["sha256"], self.progress, self.cancel)
+                self.log("ok", "Модель проверена: " + it["title"])
+                self.files_done += 1
+                continue
+            if tasks.marker_exists(it) and not (it["kind"] == "file" and self.o["verify_existing"]):
                 self.log("ok", "уже установлен: %s" % it["title"])
                 self.skipped += 1
                 continue

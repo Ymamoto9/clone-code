@@ -1327,7 +1327,15 @@ class SetupApp:
         self.pb_item.pack(fill="x", pady=(0, 4))
         self.inst_stats = self._label(pad, "", COL["muted"])
         self.inst_stats.pack(anchor="w")
+        self.recovery = tk.Frame(pad, bg=COL["bg"])
+        self.browser_download = self._button(self.recovery, "Скачать в браузере",
+                                             lambda: webbrowser.open(self.recovery_item["url"]))
+        self.browser_download.pack(side="left")
+        self.pick_model = self._button(self.recovery, "Выбрать скачанный файл…", self._pick_model)
+        self.pick_model.pack(side="left", padx=8)
+        self.local_files = {}
         logc = self._card(pad)
+        self.install_log_card = logc
         logc.pack(fill="both", expand=True, pady=(10, 0))
         self.log = tk.Text(logc, bg=COL["input"], fg=COL["text"], font=FONT_MONO, relief="flat", wrap="word", height=12,
                            insertbackground=COL["text"], padx=10, pady=8, state="disabled")
@@ -1348,6 +1356,21 @@ class SetupApp:
         self.log.see("end")
         self.log.configure(state="disabled")
 
+    def _offer_model(self):
+        item = self.plan["items"].get(self.installer.current_item, {})
+        if (item.get("src") == "hf" and item.get("kind") == "file" and item.get("sha256")
+                and item.get("size") and not item.get("gated") and item["url"].startswith("https://huggingface.co/")):
+            self.recovery_item = item
+            self.recovery.pack(fill="x", before=self.install_log_card, pady=(6, 0))
+            self._log("info", "Можно скачать файл на другом ПК и выбрать его здесь. Нужен " + item["path"])
+
+    def _pick_model(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(parent=self.root, title="Выберите " + self.recovery_item["path"])
+        if path:
+            self.local_files[self.installer.current_item] = path
+            self._log("info", "Нажмите «Продолжить». Проверю файл и скопирую его в папку моделей.")
+
     def _start_install(self):
         if self.installing:
             return
@@ -1356,6 +1379,7 @@ class SetupApp:
             self.go(IDX_SEL)
             return
         self.installing = True
+        self.recovery.pack_forget()
         self.btn_back.configure(state="disabled")
         self.btn_next.configure(text="Остановить", state="normal")
         self.hint.configure(text="")
@@ -1370,6 +1394,7 @@ class SetupApp:
             self._log("warn", "Не удалось изменить настройку отчётов.")
             self.allow_reports.set(False)
         self.share_errors = self.allow_reports.get()
+        opts["local_files"], self.local_files = self.local_files, {}
         self.installer = Installer(self.plan, ui=UiBridge(self.q), options=opts)
         threading.Thread(target=self._worker, daemon=True, name="install").start()
 
@@ -1619,6 +1644,7 @@ class SetupApp:
                     self.pb_step.configure(value=0)
                     self.btn_back.configure(text="Изменить состав", state="normal")
                     self.btn_next.configure(text="Продолжить", state="normal")
+                    self._offer_model()
                 elif kind == "error":
                     self.installing = False
                     self.retry = True
@@ -1643,6 +1669,7 @@ class SetupApp:
                     self.btn_back.configure(text="Изменить состав", state="normal")
                     self.btn_next.configure(text="Продолжить", state="normal")
                     self.hint.configure(text="Повторите или выберите «Изменить состав» → «Только Студия без моделей».", fg=COL["danger"])
+                    self._offer_model()
         except queue.Empty:
             pass
         except Exception:

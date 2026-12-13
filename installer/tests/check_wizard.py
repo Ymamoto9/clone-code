@@ -130,11 +130,21 @@ def check(screens):
 
             result = {"seconds": 120, "warnings": [], "downloaded_gb": 1, "skipped": 0}
             backend.return_value.run.side_effect = simulate
+            backend.return_value.current_item = "llm_fast"
             click(app.btn_next)
             wait(lambda: app.pb_item["value"] == 40)
             shot("progress")
             wait(lambda: app.retry)
-            backend.return_value.run.side_effect = [result]
+            assert app.pick_model.winfo_ismapped()
+            with patch.object(gui.webbrowser, "open") as browser, \
+                    patch("tkinter.filedialog.askopenfilename", return_value="qwen.gguf"):
+                click(app.browser_download)
+                browser.assert_called_once_with(app.plan["items"]["llm_fast"]["url"])
+                click(app.pick_model)
+            backend.return_value.run.side_effect = [gui.tasks.Cancelled(), result]
+            click(app.btn_next)
+            assert backend.call_args.kwargs["options"]["local_files"] == {"llm_fast": "qwen.gguf"}
+            wait(lambda: app.retry)
             assert app.btn_back["state"] == "normal"
             click(app.btn_back)
             assert app.idx == gui.IDX_SEL
