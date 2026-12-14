@@ -18,6 +18,10 @@ def _alive(port):
     except Exception:
         return False
 
+class _ServerExit(RuntimeError):
+    pass
+
+
 def _wait_alive(key, port, timeout, step, what, abort_check=None):
     """Ждём, пока сервер поднимется. abort_check() -> True (пользователь нажал Стоп) —
     builtin TimeoutError, чтобы вызывающий не ждал загрузки 20-ГБ модели до конца."""
@@ -27,7 +31,7 @@ def _wait_alive(key, port, timeout, step, what, abort_check=None):
             return True
         p = _procs.get(key)
         if p is not None and p.poll() is not None:
-            raise RuntimeError("llama-server упал при старте, лог: workdir/%s_server.log" % key)
+            raise _ServerExit("llama-server упал при старте, лог: workdir/%s_server.log" % key)
         if abort_check is not None:
             try:
                 stop = bool(abort_check())
@@ -36,7 +40,56 @@ def _wait_alive(key, port, timeout, step, what, abort_check=None):
             if stop:
                 raise TimeoutError("%s: остановлено во время загрузки модели" % what)
         time.sleep(step)
-    raise TimeoutError("%s не поднялся за %s c" % (what, timeout))
+    raise TimeoutError("%s не поднялся за %.0f с" % (what, timeout))
+
+_START_HINTS = {
+    "vram": "Не хватает видеопамяти. Закройте программы, занявшие видеокарту.",
+    "ram": "Не хватает системной памяти. Освободите ОЗУ или выберите меньшую модель.",
+    "model": "Не удалось прочитать модель. Проверьте путь и целостность файла GGUF.",
+    "port": "Порт занят. Проверьте, не запущена ли вторая копия программы.",
+    "flags": "Версия llama.cpp не поддерживает параметры запуска. Обновите движок.",
+    "dll": "Не найдена библиотека движка. Восстановите установку llama.cpp.",
+    "cpu": "Процессор не поддерживает инструкцию этой сборки llama.cpp.",
+    "launch": "Проверьте установку llama.cpp и доступ к рабочей папке.",
+    "unknown": "Причина не определена. Проверьте последние строки журнала.",
+}
+
+
+def _brain_reason(path, offset, code):
+    # Только вывод текущей попытки. В чат и отчёт попадают лишь фиксированные метки.
+    windows = {0xC0000135: "dll", 0xC000001D: "cpu", 0xC000012D: "ram"}
+    if code in windows:
+        return windows[code]
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(offset, stream.seek(0, os.SEEK_END) - 65536))
+            tail = stream.read(65536).decode("utf8", "replace").lower()
+    except OSError:
+        return "unknown"
+    if any("host" not in line and any(g in line for g in ("cuda", "vulkan", "hipmalloc", "vk_error"))
+           and any(s in line for s in ("out of memory", "out_of_device_memory",
+                                       "failed to allocate", "cudamalloc failed"))
+           for line in tail.splitlines()):
+        return "vram"
+    for reason, markers in (
+        ("ram", ("bad_alloc", "cannot allocate memory", "out of memory", "paging file is too small")),
+        ("port", ("address already in use", "failed to bind", "wsaeaddrinuse")),
+        ("flags", ("invalid argument:", "unknown argument", "unrecognized option")),
+        ("model", ("failed to open gguf", "invalid magic", "failed to open model",
+                   "unexpected end of file", "file is too small", "gguf_init_from_file: failed to open")),
+    ):
+        if any(s in tail for s in markers):
+            return reason
+    return "unknown"
+
+
+def _brain_report(reason, code):
+    try:
+        from . import feedback
+        feedback.report_job("brain:%s:%08X" % (reason, code), RuntimeError("llama-server"))
+    except Exception:
+        pass  # Сбой очереди отчётов не должен мешать повторному запуску.
+
 
 def start_brain(wait=True, timeout=600, abort_check=None):
     """Запускает llama-server с мозгом, если ещё не запущен. abort_check — callable,
@@ -62,11 +115,37 @@ def start_brain(wait=True, timeout=600, abort_check=None):
         "--jinja",
         "--reasoning-format", "deepseek",
     ]
-    logf = open(os.path.join(cfg("workdir"), "brain_server.log"), "ab")
-    _procs["brain"] = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT)
-    if not wait:
-        return True
-    return _wait_alive("brain", port, timeout, 3, "llama-server", abort_check)
+    path = os.path.join(cfg("workdir"), "brain_server.log")
+    deadline = time.monotonic() + timeout
+    for attempt in range(2):
+        try:
+            with open(path, "ab") as logf:
+                offset = logf.tell()
+                proc = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT)
+        except OSError as exc:
+            code = (getattr(exc, "winerror", None) or exc.errno or 0) & 0xFFFFFFFF
+            _brain_report("launch", code)
+            raise RuntimeError("Не удалось запустить llama-server (код %d). %s" %
+                               (code, _START_HINTS["launch"])) from None
+        _procs["brain"] = proc
+        if not wait:
+            return True
+        try:
+            return _wait_alive("brain", port, deadline - time.monotonic(), 3, "llama-server", abort_check)
+        except _ServerExit:
+            if abort_check and abort_check():
+                raise TimeoutError("llama-server: остановлено во время загрузки") from None
+            code = proc.returncode & 0xFFFFFFFF
+            reason = _brain_reason(path, offset, code)
+            _brain_report(("cpu_retry." if attempt else "") + reason, code)
+            if (not attempt and reason == "vram" and args[args.index("-ngl") + 1] != "0"
+                    and time.monotonic() < deadline):
+                args = args.copy()
+                args[args.index("-ngl") + 1] = "0"
+                continue
+            prefix = "После нехватки видеопамяти повтор на CPU не удался. " if attempt else ""
+            raise RuntimeError("%sllama-server завершился (0x%08X). %s Журнал в рабочей папке: brain_server.log"
+                               % (prefix, code, _START_HINTS[reason])) from None
 
 def start_vlm(timeout=300):
     """Запускает VLM (зрение) на CPU — не конфликтует с мозгом по VRAM."""

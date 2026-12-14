@@ -44,7 +44,7 @@ jobs:
 
       - name: Проекты, история и агент (без моделей)
         run: |
-          .venv/Scripts/python.exe -m unittest tests.test_reliability -v
+          .venv/Scripts/python.exe -m unittest tests.test_reliability tests.test_brain_start -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .venv/Scripts/python.exe tests/test_steer_queue_autonomy.py
 
